@@ -38,7 +38,7 @@
         <div class="d proj"><span>website</span><span>+</span></div>
         <div class="g">&nbsp;✓ reword-setup-guide [done]</div>
       </div>
-      <div class="bar"><b>herald</b><span class="c">TERMINAL</span> | 3 sessions | <strong class="r">2 need attention</strong> | C-g:sidebar q:quit n:new x:kill v:changes</div>
+      <div class="bar"><b>herald</b><span class="c">TERMINAL</span> | 3 sessions | <strong class="r">2 need attention</strong> | C-g:sidebar C-\:new q:quit x:kill v:changes</div>
     </div>
     <figcaption>An example: Herald has switched to <strong>fix-login-redirect</strong>, which is waiting for permission.</figcaption>
   </figure>
@@ -84,7 +84,7 @@ herald</code></pre></div></li>
   <li>Press <kbd>n</kbd>. Claude Code starts in that project.</li>
   <li>Type your first message. Herald names the session after it: "Fix the login redirect" becomes <code>fix-login-redirect</code>.</li>
 </ol>
-<p>Press <kbd>Ctrl</kbd>+<kbd>G</kbd> to go back to the sidebar, where you can start another session.</p>
+<p>Press <kbd>Ctrl</kbd>+<kbd>G</kbd> to go back to the sidebar. To start another session in the same project without leaving this one, press <kbd>Ctrl</kbd>+<kbd>\</kbd>.</p>
 
 <h3>Work in another project</h3>
 <p>Press <kbd>N</kbd> to choose where a session runs. Search your recent projects or type a path such as <code>~/code/api</code>, then press <kbd>Enter</kbd>. Press <kbd>Tab</kbd> first if you want a <a href="#worktrees">new worktree</a> or a name of your own.</p>
@@ -161,6 +161,7 @@ herald</code></pre></div></li>
   <thead><tr><th>Key</th><th>Action</th></tr></thead>
   <tbody>
     <tr><td><kbd>Ctrl</kbd>+<kbd>G</kbd></td><td>Return to the sidebar</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>\</kbd></td><td>New session in the same project</td></tr>
     <tr><td><kbd>Page Up</kbd> / <kbd>Page Down</kbd></td><td>Scroll five lines</td></tr>
     <tr><td><kbd>Ctrl</kbd>+<kbd>S</kbd></td><td>Insert your comments, when there are any to send</td></tr>
     <tr><td>Everything else</td><td>Goes to Claude Code, with <a href="#missing-keys">a few exceptions in tmux</a></td></tr>
@@ -241,7 +242,7 @@ return_to_sidebar = "ctrl+b"</code></pre></div>
   <thead><tr><th>Section</th><th>Actions</th></tr></thead>
   <tbody>
     <tr><td><code>keys.sidebar</code></td><td><code>new_session</code>, <code>new_session_in</code>, <code>move_down</code>, <code>move_up</code>, <code>select_session</code>, <code>switch_to_main</code>, <code>view_diff</code>, <code>dismiss</code>, <code>kill_session</code>, <code>quit</code>, <code>force_quit</code></td></tr>
-    <tr><td><code>keys.main_area</code></td><td><code>return_to_sidebar</code>, <code>insert_comments</code>, <code>scroll_up</code>, <code>scroll_down</code></td></tr>
+    <tr><td><code>keys.main_area</code></td><td><code>return_to_sidebar</code>, <code>new_session</code>, <code>insert_comments</code>, <code>scroll_up</code>, <code>scroll_down</code></td></tr>
     <tr><td><code>keys.dialog</code></td><td><code>next_field</code>, <code>submit</code>, <code>close</code></td></tr>
     <tr><td><code>keys.diff</code></td><td><code>move_down</code>, <code>move_up</code>, <code>page_down</code>, <code>page_up</code>, <code>next_file</code>, <code>previous_file</code>, <code>first_line</code>, <code>last_line</code>, <code>switch_scope</code>, <code>comment</code>, <code>send_comments</code>, <code>publish</code>, <code>refresh</code>, <code>close</code></td></tr>
   </tbody>
