@@ -51,30 +51,45 @@ cargo build --release
 
 Once Herald is running:
 
-1. Press **`n`**. Claude Code starts right away in the current project, the one marked `+ n` in the sidebar.
+1. Press **Ctrl+t**, as for a new browser tab. Claude Code starts right away in the current project, the one marked `+ ^T` in the sidebar (`^` means Ctrl).
 2. Type your first message. The session is named after it.
-3. To start somewhere else, press **`N`**: search your recent projects or type a path, and press **Enter**. You can also run the session in a new git worktree there.
+3. To start somewhere else, press **Ctrl+n**: search your recent projects or type a path, and press **Enter**. You can also run the session in a new git worktree there.
 4. When a session needs attention, it appears in the main area. Type your response directly.
-5. Press **Ctrl+g** to return to the sidebar and check on other sessions, or **Ctrl+\\** to start another one without leaving Claude.
+5. Press **Ctrl+g** to return to the sidebar and check on other sessions, **Ctrl+t** to start another one, or **Option+Shift+]** (Alt+Shift+] on Linux) to move to the next one.
 
 ## Keybindings
+
+Sessions work like browser tabs, with the keys a browser uses where possible. Terminals keep Cmd shortcuts and `Ctrl+Tab` for their own tabs, so Herald uses Ctrl or Option instead. On a Mac, Alt is the Option key; in Terminal and iTerm2, first [set Option to act as Meta](https://code.claude.com/docs/en/terminal-config#enable-option-key-shortcuts-on-macos).
+
+### Anywhere except in dialogs and the changes view
+
+| Key | Action |
+|-----|--------|
+| `Ctrl+t` | New session in the current project |
+| `Alt+Shift+]` / `Ctrl+PageDown` | Next session |
+| `Alt+Shift+[` / `Ctrl+PageUp` | Previous session |
+| `Alt+1` to `Alt+8` | Open that session, counting from the top of the sidebar |
+| `Alt+9` | Open the last session |
+
+`Ctrl+t` no longer reaches Claude Code, which uses it to show or hide its task list. To give it back, set `new_session = "ctrl+\\"` under `[keys.main_area]` in `herald.toml`. The keys for the next and previous session are `next_session` and `previous_session` there.
 
 ### Sidebar (default focus)
 
 | Key | Action |
 |-----|--------|
-| `n` | New session in the current project |
-| `N` | New session in another project, in a new worktree, or with a name of your choice |
+| `Ctrl+t` / `n` | New session in the current project |
+| `Ctrl+n` / `N` | New session in another project, in a new worktree, or with a name of your choice |
 | `j` / `↓` | Select next session |
 | `k` / `↑` | Select previous session |
 | `Enter` | Focus selected session in main area |
+| `1` to `9` | Same as with Alt |
 | `Tab` | Switch to main area |
 | `v` | View the selected session's changes |
 | `d` | Dismiss attention alert for selected session |
-| `x` / `Delete` | Kill selected session. If it has a worktree of its own, Herald asks before deleting that and its branch |
-| `q` / `Ctrl+c` | Quit Herald (sessions keep running) |
+| `Ctrl+w` / `x` / `Delete` | Kill selected session. If it has a worktree of its own, Herald asks before deleting that and its branch |
+| `Ctrl+q` / `q` / `Ctrl+c` | Quit Herald (sessions keep running) |
 
-The sidebar groups sessions by project. The current project is that of the selected session. When Herald starts, it is the folder you started it in, or the last project you used if that folder is not in a git repository. `n` also uses a new worktree if the last session in that project did.
+The sidebar groups sessions by project. The current project is that of the selected session. When Herald starts, it is the folder you started it in, or the last project you used if that folder is not in a git repository. A new session also uses a new worktree if the last session in that project did.
 
 ### Mouse
 
@@ -85,9 +100,9 @@ Click a session to open it, a project's name to start one there, `+ Other projec
 | Key | Action |
 |-----|--------|
 | `Ctrl+g` | Return to sidebar |
-| `Ctrl+\` | New session in the same project. To use another key, set `new_session` under `[keys.main_area]` in `herald.toml` |
+| `Ctrl+t` / `Ctrl+\` | New session in the same project |
 | `PageUp` / `PageDown` | Scroll |
-| Any other key | Forwarded to the active Claude Code session |
+| Any other key | Forwarded to the active Claude Code session. That includes `Ctrl+w`, which deletes a word there, so close a session from the sidebar |
 
 ### Changes
 
@@ -100,7 +115,7 @@ Press `v` in the sidebar to see what a session has changed, new files included. 
 | `g` / `G` | First or last line |
 | `Tab` | Switch between uncommitted changes and everything on the branch |
 | `P` | Commit all changes, and optionally push them and open a pull request |
-| `r` | Refresh |
+| `Ctrl+r` / `r` | Refresh |
 | `c` | Comment on the line or file, or change its comment (save it empty to remove it) |
 | `s` | Open the session to give it the comments: `Ctrl+s` there puts them in the prompt, ready to submit |
 | `Esc` / `q` / `v` | Close |

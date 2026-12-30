@@ -75,8 +75,8 @@ Any → Error (on unrecoverable failure)
 
 `App` uses a `Focus` enum (`Sidebar | MainArea | Dialog | Diff`) to route all keyboard input:
 
-- **Sidebar** — session navigation (j/k/Enter), new session (n, or N to choose where), kill (x), dismiss (d), view changes (v), quit (q)
-- **MainArea** — all keys forwarded to tmux pane except `Ctrl+G` (return to sidebar) and `Ctrl+\` (new session)
+- **Sidebar** — session navigation (j/k/Enter), new session (Ctrl+T, or Ctrl+N to choose where), kill (Ctrl+W), dismiss (d), view changes (v), quit (Ctrl+Q)
+- **MainArea** — all keys forwarded to tmux pane except `Ctrl+G` (return to sidebar), `Ctrl+T` or `Ctrl+\` (new session), and the keys that switch sessions (`Alt+}`, `Alt+{`, `Ctrl+PageDown`/`PageUp`, `Alt+1` to `9`)
 - **Dialog** — text field editing with Tab for field cycling and path completion
 - **Diff** — view of a session's changes, drawn over the main area. Comments on lines can be put in the session's prompt
 
