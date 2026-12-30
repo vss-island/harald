@@ -1215,10 +1215,6 @@ impl App {
             return;
         }
 
-        if self.switch_session(&key) {
-            return;
-        }
-
         if config::key_matches(&key, &self.keybindings.main_area.new_session) {
             let now = Instant::now();
             let last = self.last_new_session.replace(now);
@@ -1234,6 +1230,10 @@ impl App {
                 self.project = session.working_dir.clone();
             }
             self.new_session();
+            return;
+        }
+
+        if self.switch_session(&key) {
             return;
         }
 
@@ -1925,6 +1925,12 @@ mod tests {
             assert_eq!((app.active_session_id.as_ref(), app.sidebar_index), (Some(&ids[index]), index));
         }
         assert_eq!(app.focus, Focus::MainArea);
+
+        // A key chosen for new sessions goes before the numbers.
+        app.keybindings.main_area.new_session = vec![number('1')];
+        app.handle_key(number('1')).await;
+        assert_eq!(app.active_session_id.as_ref(), Some(&ids[2]));
+        assert!(app.pending_launch.take().is_some());
 
         // Claude Code gets the plain number, and Ctrl+W, which deletes a word.
         app.handle_key(KeyEvent::from(KeyCode::Char('1'))).await;
