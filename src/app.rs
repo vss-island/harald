@@ -216,6 +216,9 @@ impl App {
             tool = ?event.tool_name,
             "hook event received"
         );
+        if event.is_waiting_reminder() {
+            return;
+        }
         let changed = self.attention_queue.process_event(&event);
 
         // Update session status via state machine
@@ -1295,6 +1298,7 @@ mod tests {
             tool_use_id: Some("t1".to_string()),
             tool_input: None,
             cwd: None,
+            notification_type: None,
         }
     }
 
@@ -1723,5 +1727,20 @@ mod tests {
         assert_eq!(app.focus, Focus::MainArea);
         assert_eq!(app.waiting_comments().len(), 1);
         assert!(render_app(&app).contains("C-s:insert"));
+    }
+
+    #[test]
+    fn reminders_do_not_clear_what_the_session_waits_for() {
+        let mut app = make_app();
+        add_fake_session(&mut app, "s1");
+        app.handle_hook_event(make_hook("s1", HookEventName::PermissionRequest));
+        let mut reminder = make_hook("s1", HookEventName::Notification);
+        reminder.notification_type = Some("permission_prompt".into());
+        app.handle_hook_event(reminder);
+        assert_eq!(app.attention_queue.len(), 1);
+        assert!(render_app(&app).contains("needs input"));
+
+        app.handle_hook_event(make_hook("s1", HookEventName::Notification));
+        assert!(app.attention_queue.is_empty());
     }
 }

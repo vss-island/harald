@@ -238,6 +238,7 @@ mod tests {
             tool_use_id: tool_use_id.map(|s| s.to_string()),
             tool_input: None,
             cwd: None,
+            notification_type: None,
         }
     }
 

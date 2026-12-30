@@ -20,13 +20,13 @@ EVENT=$(cat)
 # Try jq first, then python as fallback, then a conservative grep-based strip.
 redact_event() {
     if command -v jq &>/dev/null; then
-        echo "$EVENT" | jq -c '{session_id, hook_event_name, tool_name, tool_use_id}' 2>/dev/null && return
+        echo "$EVENT" | jq -c '{session_id, hook_event_name, tool_name, tool_use_id, notification_type}' 2>/dev/null && return
     fi
     if command -v python3 &>/dev/null; then
         echo "$EVENT" | python3 -c "
 import sys, json
 d = json.loads(sys.stdin.read())
-print(json.dumps({k: d.get(k) for k in ('session_id','hook_event_name','tool_name','tool_use_id')}))" 2>/dev/null && return
+print(json.dumps({k: d.get(k) for k in ('session_id','hook_event_name','tool_name','tool_use_id','notification_type')}))" 2>/dev/null && return
     fi
     # Last resort: extract only the hook_event_name and session_id with grep
     # This is lossy but safe — never leaks tool_input

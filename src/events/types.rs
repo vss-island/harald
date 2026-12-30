@@ -15,6 +15,22 @@ pub struct HookEvent {
     pub tool_input: Option<serde_json::Value>,
     #[serde(default)]
     pub cwd: Option<String>,
+    /// Only on `Notification` events.
+    #[serde(default)]
+    pub notification_type: Option<String>,
+}
+
+impl HookEvent {
+    /// A reminder that the session is waiting for the user. Unlike other
+    /// notifications, it does not mean that work goes on.
+    pub fn is_waiting_reminder(&self) -> bool {
+        self.hook_event_name == HookEventName::Notification
+            && matches!(
+                self.notification_type.as_deref(),
+                Some("permission_prompt" | "idle_prompt" | "elicitation_dialog"
+                    | "elicitation_url_dialog" | "agent_needs_input")
+            )
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq, Hash)]

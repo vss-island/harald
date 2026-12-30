@@ -5,11 +5,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use alacritty_terminal::event::{Event, EventListener};
-use alacritty_terminal::grid::{Dimensions, Grid, Scroll};
-use alacritty_terminal::index::{Column, Line, Point};
+use alacritty_terminal::grid::{Charsets, Cursor, Dimensions, Grid, Scroll};
+use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::{Config, Term, TermMode};
-use alacritty_terminal::vte::ansi::{Color as TermColor, NamedColor, Processor};
+use alacritty_terminal::vte::ansi::{
+    CharsetIndex, Color as TermColor, NamedColor, Processor, StandardCharset,
+};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -51,6 +53,7 @@ pub struct Screen {
     parser: Processor,
     replies: Replies,
     tail: SequenceTail,
+    hidden: HiddenState,
 }
 
 impl Screen {
@@ -62,12 +65,22 @@ impl Screen {
             parser: Processor::new(),
             replies,
             tail: SequenceTail::default(),
+            hidden: HiddenState::new(to_size(cols, rows).cols),
         }
     }
 
     pub fn feed(&mut self, bytes: &[u8]) {
-        self.tail.feed(bytes);
-        self.parser.advance(&mut self.term, bytes);
+        let mut start = 0;
+        for (i, &b) in bytes.iter().enumerate() {
+            if let Some(effect) = self.tail.push(b) {
+                // Tab stops are set at the cursor, so it has to be up to date.
+                self.parser.advance(&mut self.term, &bytes[start..=i]);
+                start = i + 1;
+                let column = self.term.grid().cursor.point.column.0;
+                self.hidden.apply(effect, column, self.term.screen_lines());
+            }
+        }
+        self.parser.advance(&mut self.term, &bytes[start..]);
     }
 
     /// Bytes the program expects back, such as a cursor position report.
@@ -76,7 +89,11 @@ impl Screen {
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16) {
-        self.term.resize(to_size(cols, rows));
+        let size = to_size(cols, rows);
+        if (size.cols, size.rows) != (self.term.columns(), self.term.screen_lines()) {
+            self.term.resize(size);
+            self.hidden.resize(size.cols);
+        }
     }
 
     pub fn size(&self) -> (u16, u16) {
@@ -186,14 +203,45 @@ impl Screen {
             let alternate = self.term.grid().clone();
             self.term.swap_alt();
             write_grid(self.term.grid(), &mut out);
+            write_cursor(self.term.grid(), &self.term.grid().cursor, 0, &mut out);
             self.term.swap_alt();
             *self.term.grid_mut() = alternate;
             out.extend_from_slice(b"\x1b[?1049h\x1b[H");
         }
         write_grid(self.term.grid(), &mut out);
+        self.write_hidden_state(&mut out);
+        write_cursor(self.term.grid(), &self.term.grid().cursor, self.origin(), &mut out);
         self.write_modes(&mut out);
+        if self.hidden.shifted_out {
+            out.push(SHIFT_OUT);
+        }
         out.extend_from_slice(self.tail.pending());
         out
+    }
+
+    /// First line that cursor positions are counted from.
+    fn origin(&self) -> i32 {
+        match self.hidden.region {
+            Some((top, _)) if self.has(TermMode::ORIGIN) => top as i32,
+            _ => 0,
+        }
+    }
+
+    /// Restore state that also moves the cursor, so it has to come before that.
+    fn write_hidden_state(&self, out: &mut Vec<u8>) {
+        let tabs = &self.hidden.tabs;
+        if *tabs != default_tabs(tabs.len()) {
+            out.extend_from_slice(b"\x1b[3g");
+            for (column, _) in tabs.iter().enumerate().filter(|(_, &set)| set) {
+                out.extend_from_slice(format!("\x1b[{}G\x1bH", column + 1).as_bytes());
+            }
+        }
+        if let Some((top, bottom)) = self.hidden.region {
+            out.extend_from_slice(format!("\x1b[{};{}r", top + 1, bottom).as_bytes());
+        }
+        if self.has(TermMode::ORIGIN) {
+            out.extend_from_slice(b"\x1b[?6h");
+        }
     }
 
     fn write_modes(&self, out: &mut Vec<u8>) {
@@ -333,7 +381,27 @@ fn is_blank(cell: &Cell) -> bool {
         && !cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
 }
 
+/// Write a cell's text, and switch the pen if needed.
+fn write_cell(cell: &Cell, pen: &mut Pen, out: &mut Vec<u8>) {
+    let want = Pen::of(cell);
+    if want != *pen {
+        want.write(out);
+        *pen = want;
+    }
+    let mut utf8 = [0u8; 4];
+    // A tab cell stands for the blank it left behind.
+    let c = if cell.c == '\t' { ' ' } else { cell.c };
+    out.extend_from_slice(c.encode_utf8(&mut utf8).as_bytes());
+    for extra in cell.zerowidth().unwrap_or_default() {
+        out.extend_from_slice(extra.encode_utf8(&mut utf8).as_bytes());
+    }
+}
+
+/// Write the text of a screen and its scrollback, and its saved cursor.
 fn write_grid(grid: &Grid<Cell>, out: &mut Vec<u8>) {
+    // The text is already translated, so it must not go through the line
+    // drawing set again.
+    write_charsets(&Charsets::default(), out);
     let cols = grid.columns();
     let first = -(grid.history_size() as i32);
     let last = grid.screen_lines() as i32 - 1;
@@ -357,18 +425,7 @@ fn write_grid(grid: &Grid<Cell>, out: &mut Vec<u8>) {
             if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
                 continue;
             }
-            let want = Pen::of(cell);
-            if want != pen {
-                want.write(out);
-                pen = want;
-            }
-            let mut utf8 = [0u8; 4];
-            // A tab cell stands for the blank it left behind.
-            let c = if cell.c == '\t' { ' ' } else { cell.c };
-            out.extend_from_slice(c.encode_utf8(&mut utf8).as_bytes());
-            for extra in cell.zerowidth().unwrap_or_default() {
-                out.extend_from_slice(extra.encode_utf8(&mut utf8).as_bytes());
-            }
+            write_cell(cell, &mut pen, out);
         }
         if line < last && !wraps {
             // Scrolling fills the new line with the current background.
@@ -380,16 +437,148 @@ fn write_grid(grid: &Grid<Cell>, out: &mut Vec<u8>) {
         }
     }
 
-    write_position(grid.saved_cursor.point, out);
-    Pen::of(&grid.saved_cursor.template).write(out);
+    write_cursor(grid, &grid.saved_cursor, 0, out);
     out.extend_from_slice(b"\x1b7");
-    write_position(grid.cursor.point, out);
-    Pen::of(&grid.cursor.template).write(out);
+    write_charsets(&Charsets::default(), out);
 }
 
-fn write_position(point: Point, out: &mut Vec<u8>) {
-    let seq = format!("\x1b[{};{}H", point.line.0 + 1, point.column.0 + 1);
-    out.extend_from_slice(seq.as_bytes());
+/// Restore a cursor: its place, colors and character sets. Lines are counted
+/// from `origin`.
+fn write_cursor(grid: &Grid<Cell>, cursor: &Cursor<Cell>, origin: i32, out: &mut Vec<u8>) {
+    let line = cursor.point.line.0 - origin + 1;
+    let mut column = cursor.point.column.0;
+    let row = &grid[cursor.point.line];
+    // After text in the last column, the next character goes to a new line.
+    // Only writing that column again brings this back.
+    let rewrite = cursor.input_needs_wrap.then(|| {
+        if row[Column(column)].flags.contains(Flags::WIDE_CHAR_SPACER) {
+            column -= 1;
+        }
+        &row[Column(column)]
+    });
+    out.extend_from_slice(format!("\x1b[{};{}H", line, column + 1).as_bytes());
+    if let Some(cell) = rewrite {
+        let mut pen = Pen::of(cell);
+        pen.write(out);
+        write_cell(cell, &mut pen, out);
+    }
+    Pen::of(&cursor.template).write(out);
+    write_charsets(&cursor.charsets, out);
+}
+
+fn write_charsets(charsets: &Charsets, out: &mut Vec<u8>) {
+    let slots = [
+        (CharsetIndex::G0, b'('),
+        (CharsetIndex::G1, b')'),
+        (CharsetIndex::G2, b'*'),
+        (CharsetIndex::G3, b'+'),
+    ];
+    for (index, slot) in slots {
+        let set = match charsets[index] {
+            StandardCharset::Ascii => b'B',
+            StandardCharset::SpecialCharacterAndLineDrawing => b'0',
+        };
+        out.extend_from_slice(&[0x1b, slot, set]);
+    }
+}
+
+// ── State the terminal does not expose ──────────────────────────────
+
+const SHIFT_OUT: u8 = 0x0e;
+const SHIFT_IN: u8 = 0x0f;
+
+/// State that `alacritty_terminal` keeps private but a snapshot needs.
+/// Follows the same rules as its `Term`.
+struct HiddenState {
+    /// Lines that scroll, as first and one past the last, unless it is all.
+    region: Option<(usize, usize)>,
+    tabs: Vec<bool>,
+    /// Character set G1 is in use instead of G0.
+    shifted_out: bool,
+}
+
+/// A sequence that changes `HiddenState`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Effect {
+    /// First line and last line, counted from one.
+    Region(usize, Option<usize>),
+    SetTab,
+    ClearTab,
+    ClearTabs,
+    DefaultTabs,
+    Shift(bool),
+    Reset,
+}
+
+fn default_tabs(columns: usize) -> Vec<bool> {
+    (0..columns).map(|c| c % 8 == 0).collect()
+}
+
+impl HiddenState {
+    fn new(columns: usize) -> Self {
+        Self { region: None, tabs: default_tabs(columns), shifted_out: false }
+    }
+
+    fn resize(&mut self, columns: usize) {
+        self.region = None;
+        let old = self.tabs.len();
+        self.tabs.truncate(columns);
+        self.tabs.extend((old..columns).map(|c| c % 8 == 0));
+    }
+
+    fn apply(&mut self, effect: Effect, column: usize, lines: usize) {
+        match effect {
+            Effect::Region(top, bottom) => {
+                let bottom = bottom.unwrap_or(lines);
+                if top < bottom {
+                    let region = ((top - 1).min(lines), bottom.min(lines));
+                    self.region = (region != (0, lines)).then_some(region);
+                }
+            }
+            Effect::SetTab => self.tabs[column] = true,
+            Effect::ClearTab => self.tabs[column] = false,
+            Effect::ClearTabs => self.tabs.fill(false),
+            Effect::DefaultTabs => self.tabs = default_tabs(self.tabs.len()),
+            Effect::Shift(out) => self.shifted_out = out,
+            Effect::Reset => *self = Self::new(self.tabs.len()),
+        }
+    }
+}
+
+impl Effect {
+    /// The effect of a finished sequence. `start` is all but its last byte.
+    fn of(start: &[u8], last: u8) -> Option<Self> {
+        let Some(params) = start.strip_prefix(b"\x1b[") else {
+            return match (start, last) {
+                (b"\x1b", b'H') => Some(Effect::SetTab),
+                (b"\x1b", b'c') => Some(Effect::Reset),
+                _ => None,
+            };
+        };
+        if !matches!(last, b'r' | b'g' | b'W' | b'h' | b'l') {
+            return None;
+        }
+        let params = std::str::from_utf8(params).ok()?;
+        let mut numbers = params.split(';').map(|p| p.parse::<usize>().unwrap_or(0));
+        let plain = params.bytes().all(|b| b.is_ascii_digit() || b == b';');
+        match last {
+            b'r' if plain => {
+                let top = numbers.next().unwrap_or(0).max(1);
+                Some(Effect::Region(top, numbers.next().filter(|&n| n != 0)))
+            }
+            b'g' if plain => match numbers.next() {
+                Some(0) => Some(Effect::ClearTab),
+                Some(3) => Some(Effect::ClearTabs),
+                _ => None,
+            },
+            b'W' if params == "?5" => Some(Effect::DefaultTabs),
+            // Changing the number of columns is ignored, except for this.
+            b'h' | b'l' if params.strip_prefix('?')?.split(';').any(|p| p == "3") => {
+                Some(Effect::Region(1, None))
+            }
+            _ => None,
+        }
+    }
 }
 
 // ── Unfinished sequences ────────────────────────────────────────────
@@ -417,14 +606,17 @@ enum TailState {
 }
 
 impl SequenceTail {
-    fn feed(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.push(b);
-        }
-    }
-
-    fn push(&mut self, b: u8) {
+    fn push(&mut self, b: u8) -> Option<Effect> {
         use TailState::*;
+        if self.state == Ground && (0x20..0x7f).contains(&b) {
+            return None;
+        }
+        let finished = match (self.state, b) {
+            (Text, _) => None,
+            (_, SHIFT_OUT | SHIFT_IN) => Some(Effect::Shift(b == SHIFT_OUT)),
+            (Escape, 0x30..=0x7e) | (Csi, 0x40..=0x7e) => Effect::of(&self.bytes, b),
+            _ => None,
+        };
         let next = match (self.state, b) {
             (Text, 0x07) | (_, 0x18 | 0x1a) => Ground,
             (Text | TextEscape, 0x1b) => TextEscape,
@@ -459,6 +651,7 @@ impl SequenceTail {
         } else {
             self.bytes.push(b);
         }
+        finished
     }
 
     fn pending(&self) -> &[u8] {
@@ -595,5 +788,59 @@ mod tests {
         assert_eq!(text(&mut screen), "2\n3");
         screen.scroll_to_bottom();
         assert_eq!(text(&mut screen), "4\n5");
+    }
+
+    #[test]
+    fn snapshot_keeps_scroll_region_and_origin() {
+        assert_copy_matches(b"a\r\nb\r\nc\r\nd\r\ne\x1b[2;4r\x1b[4;1H", b"\nX\nY");
+        assert_copy_matches(b"\x1b[2;4r\x1b[?6h\x1b[2;3H", b"o\x1b[1;1HX\n\n\n\nY");
+        // Not a region, a reset, and a region on the alternate screen.
+        assert_copy_matches(b"\x1b[4;2r\x1b[5;1H", b"\nX");
+        assert_copy_matches(b"\x1b[2;4r\x1bca\x1b[5;1H", b"\nX");
+        assert_copy_matches(b"one\x1b[?1049h\x1b[1;2r\x1b[2;1H", b"\n\nX\x1b[?1049lY");
+    }
+
+    #[test]
+    fn snapshot_keeps_character_sets_and_tabs() {
+        assert_copy_matches(b"\x1b(0qq", b"qqq\x1b(Bq");
+        assert_copy_matches(b"\x1b)0\x0eqq", b"qqq\x0fq");
+        assert_copy_matches(b"\x1b(0q\x1b7\x1b(B", b"q\x1b8q");
+        assert_copy_matches(b"\x1b(0q\x1b[?1049h\x1b(Bq", b"q\x1b[?1049lq");
+        assert_copy_matches(b"\x1b[3g", b"a\tb");
+        assert_copy_matches(b"\x1b[4G\x1bH\x1b[9G\x1b[g\r", b"\ta\tb");
+    }
+
+    #[test]
+    fn snapshot_keeps_a_pending_wrap() {
+        assert_copy_matches(b"01234567890123456789", b"X");
+        assert_copy_matches(b"\x1b[?1049h\x1b[5;1H01234567890123456789", b"X");
+        assert_copy_matches("012345678901234567\u{65e5}".as_bytes(), b"X");
+        assert_copy_matches(b"0123456789012345678\x1b[31m9\x1b[0m\x1b7\x1b[1;1H", b"\x1b8X");
+    }
+
+    /// Random sequences, to find state that a snapshot forgets.
+    #[test]
+    fn snapshot_survives_random_sequences() {
+        let parts: [&[u8]; 34] = [
+            b"hello", b"abcdefghijklmnopqrstuvwxyz", b"\r\n", b"\n", b"\r", b"\x1b[31m", b"\x1b[44m",
+            b"\x1b[0m", b"\x1b[K", b"\x1b[2J", b"\x1b[1;1H", b"\x1b[3;18H", b"\x1b[5;20H", b"\x1b[A",
+            b"\x1b7", b"\x1b8", b"\x1b[?1049h", b"\x1b[?1049l", b"\x1b[L", b"\x1b[M", b"\t",
+            b"\x1b[S", b"\x1b[T", b"\x1bM", b"\x1b[2;4r", b"\x1b[r", b"\x1b(0", b"\x1b(B", b"\x1b)0",
+            b"\x0e", b"\x0f", b"\x1bH", b"\x1b[g", b"\x1bc",
+        ];
+        let mut seed = 1u64;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        for _ in 0..1000 {
+            let (before, after) = (next(8) + 1, next(4));
+            let picked: Vec<&[u8]> = (0..before + after).map(|_| parts[next(parts.len())]).collect();
+            let (before, after) = (picked[..before].concat(), picked[before..].concat());
+            println!("{:?}", (String::from_utf8_lossy(&before), String::from_utf8_lossy(&after)));
+            assert_copy_matches(&before, &after);
+        }
     }
 }
