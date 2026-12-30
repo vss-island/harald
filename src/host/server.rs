@@ -303,4 +303,10 @@ fn stop_program(host: &Host) {
     signal(libc::SIGKILL);
     // SAFETY: a null status is allowed.
     unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
+    // The session's worktree may be removed next, so let the others end first.
+    let deadline = Instant::now() + LEFTOVER_GRACE;
+    // SAFETY: signal 0 only checks whether the group has members.
+    while unsafe { libc::killpg(pid, 0) } == 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
