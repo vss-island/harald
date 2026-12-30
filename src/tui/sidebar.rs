@@ -277,8 +277,11 @@ impl Sidebar<'_> {
 /// The text without control characters, which folder names may hold, and cut off
 /// to be at most `room` columns wide.
 fn shorten(text: &str, room: usize) -> String {
-    let mut text: String = text.chars().filter(|c| !c.is_control()).collect();
-    if text.width() <= room {
+    let mut visible = text.chars().filter(|c| !c.is_control());
+    // No more than can matter, because this runs on every redraw. An emoji can
+    // take several characters per column.
+    let mut text: String = visible.by_ref().take(8 * (room + 1)).collect();
+    if text.width() <= room && visible.next().is_none() {
         return text;
     }
     // Measured as a whole: some characters change the width of others.
@@ -418,6 +421,19 @@ mod tests {
             let output = render_to_string(Sidebar::new(&sessions, None, 0, true), width, 5);
             assert!(output.contains("[needs input]"), "{output}");
             assert_eq!(output.contains("write-the-checkout-page-again"), width >= 48, "{output}");
+        }
+    }
+
+    #[test]
+    fn very_long_names_are_cut_off() {
+        assert_eq!(shorten(&"a".repeat(1_000_000), 5), "aaaa…");
+        assert_eq!(shorten("short", 5), "short");
+        // Drawn with fewer columns than it has letters, without hiding the status.
+        let s = running_session("s1", &"\u{644}\u{627}".repeat(20));
+        let sessions: Vec<&Session> = vec![&s];
+        for width in 20..70 {
+            let output = render_to_string(Sidebar::new(&sessions, None, 0, true), width, 5);
+            assert!(output.contains("[running]"), "{output}");
         }
     }
 
