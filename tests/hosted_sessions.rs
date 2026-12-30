@@ -266,8 +266,11 @@ fn diff_comments_reach_the_prompt() {
     herald.send("say goodbye\r");
     herald.wait_for("1 comment");
     herald.send("s");
-    herald.wait_for("TERMINAL");
+    herald.wait_for("insert comments");
+    assert!(!herald.text().contains("say goodbye"));
+    herald.send("\x13");
     herald.wait_for("say goodbye^[[201~");
+    herald.wait(":quit", |text| !text.contains("insert comments"));
     herald.wait_for("Please address these review comments");
 }
 
