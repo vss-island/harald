@@ -15,7 +15,7 @@ use super::parse::{parse, Diff};
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
 
 /// Herald writes its hooks here, so an untracked copy is not the session's work.
-const HOOK_SETTINGS: &str = ":(exclude,glob)**/.claude/settings.local.json";
+pub const HOOK_SETTINGS: &str = ":(exclude,glob)**/.claude/settings.local.json";
 
 /// What to compare the files with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,7 +79,13 @@ pub async fn load(dir: &Path, source_repo: Option<&Path>, scope: Scope) -> Resul
     // the index, so the session's own index is left alone.
     let index = run(git(&root).args(["rev-parse", "--git-path", "index"])).await?;
     let scratch = Scratch::copy(&root.join(index)).await?;
-    let skipped = add_new_files(&root, &scratch.0).await?;
+    let new_files = list_new_files(&root, Some(&scratch.0)).await?;
+    let mut skipped = new_files.skipped;
+    if new_files.count > 0 && new_files.mark(&root, &scratch.0).await.is_err() {
+        // For example, a file was deleted in the meantime. The changes to
+        // files that git already knows are still worth showing.
+        skipped += new_files.count;
+    }
 
     let mut child = git(&root)
         .env("GIT_INDEX_FILE", &scratch.0)
@@ -106,12 +112,23 @@ pub async fn load(dir: &Path, source_repo: Option<&Path>, scope: Scope) -> Resul
     Ok(LoadedDiff { diff, base, skipped })
 }
 
-/// Mark new files in the index at `index`. Returns how many entries could not
-/// be marked, such as repositories inside this one and unreadable files. git
-/// refuses to add anything if one of these is in the list.
-async fn add_new_files(root: &Path, index: &Path) -> Result<usize> {
-    let output = git(root)
-        .env("GIT_INDEX_FILE", index)
+/// Files that are not in the index and not ignored.
+pub struct NewFiles {
+    /// Names that git can add, each ending with a zero byte.
+    pub names: Vec<u8>,
+    pub count: usize,
+    /// Entries that git cannot add, such as repositories inside this one and
+    /// unreadable files. It refuses to add anything if one is in the list.
+    pub skipped: usize,
+}
+
+/// List new files, compared with the index at `index` or the usual one.
+pub async fn list_new_files(root: &Path, index: Option<&Path>) -> Result<NewFiles> {
+    let mut list = git(root);
+    if let Some(index) = index {
+        list.env("GIT_INDEX_FILE", index);
+    }
+    let output = list
         .args(["ls-files", "--others", "--exclude-standard", "-z", "--", ".", HOOK_SETTINGS])
         .output()
         .await
@@ -119,51 +136,54 @@ async fn add_new_files(root: &Path, index: &Path) -> Result<usize> {
     if !output.status.success() {
         anyhow::bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
     }
-    let root_dir = root.to_path_buf();
-    let (names, mut skipped) = tokio::task::spawn_blocking(move || {
-        let (mut names, mut count, mut skipped) = (Vec::new(), 0, 0);
+    let root = root.to_path_buf();
+    let files = tokio::task::spawn_blocking(move || {
+        let mut files = NewFiles { names: Vec::new(), count: 0, skipped: 0 };
         for name in output.stdout.split(|&b| b == 0).filter(|n| !n.is_empty()) {
-            let path = root_dir.join(OsStr::from_bytes(name));
-            let readable = !name.ends_with(b"/")
-                && (path.is_symlink() || std::fs::File::open(&path).is_ok());
-            if readable {
-                names.extend_from_slice(name);
-                names.push(0);
-                count += 1;
+            let path = root.join(OsStr::from_bytes(name));
+            if !name.ends_with(b"/") && (path.is_symlink() || std::fs::File::open(&path).is_ok()) {
+                files.names.extend_from_slice(name);
+                files.names.push(0);
+                files.count += 1;
             } else {
-                skipped += 1;
+                files.skipped += 1;
             }
         }
-        ((names, count), skipped)
+        files
     })
     .await?;
-    let (names, count) = names;
-    if count == 0 {
-        return Ok(skipped);
+    Ok(files)
+}
+
+/// Arguments for `git add` to read names from standard input.
+pub const ADD_NAMES: [&str; 3] = ["add", "--pathspec-from-file=-", "--pathspec-file-nul"];
+
+impl NewFiles {
+    /// Show the files in diffs, without adding their content.
+    async fn mark(&self, root: &Path, index: &Path) -> Result<()> {
+        let mut child = git(root)
+            .env("GIT_INDEX_FILE", index)
+            .env("GIT_LITERAL_PATHSPECS", "1")
+            .args(ADD_NAMES)
+            .arg("--intent-to-add")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("running git add")?;
+        let mut stdin = child.stdin.take().context("writing to git add")?;
+        // A failed write shows in the exit status.
+        let _ = stdin.write_all(&self.names).await;
+        drop(stdin);
+        if !child.wait().await?.success() {
+            anyhow::bail!("git add failed");
+        }
+        Ok(())
     }
-    let mut child = git(root)
-        .env("GIT_INDEX_FILE", index)
-        .env("GIT_LITERAL_PATHSPECS", "1")
-        .args(["add", "--intent-to-add", "--pathspec-from-file=-", "--pathspec-file-nul"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .context("running git add")?;
-    let mut stdin = child.stdin.take().context("writing to git add")?;
-    // A failed write shows in the exit status.
-    let _ = stdin.write_all(&names).await;
-    drop(stdin);
-    if !child.wait().await?.success() {
-        // For example, a file was deleted in the meantime. The changes to
-        // files that git already knows are still worth showing.
-        skipped += count;
-    }
-    Ok(skipped)
 }
 
 /// The commit the branch started from, and the name of what it came from.
-async fn branch_base(root: &Path, source_repo: Option<&Path>) -> Result<(String, String)> {
+pub async fn branch_base(root: &Path, source_repo: Option<&Path>) -> Result<(String, String)> {
     let mut candidates = Vec::new();
     // A session's worktree starts at whatever its source checkout had.
     if let Some(source) = source_repo {
@@ -184,10 +204,10 @@ async fn branch_base(root: &Path, source_repo: Option<&Path>) -> Result<(String,
 }
 
 /// A temporary index file, deleted when dropped.
-struct Scratch(PathBuf);
+pub struct Scratch(pub PathBuf);
 
 impl Scratch {
-    async fn copy(index: &Path) -> Result<Self> {
+    pub async fn copy(index: &Path) -> Result<Self> {
         let path = std::env::temp_dir().join(format!("herald-index-{}", uuid::Uuid::new_v4()));
         let scratch = Self(path);
         match tokio::fs::copy(index, &scratch.0).await {
@@ -223,7 +243,7 @@ pub mod tests {
         String::from_utf8_lossy(&out.stdout).into_owned()
     }
 
-    fn repo() -> tempfile::TempDir {
+    pub fn repo() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         sh(
             dir.path(),

@@ -4,6 +4,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::{Block, Borders, Widget};
+use unicode_width::UnicodeWidthChar;
 
 /// A text input field with cursor position.
 #[derive(Debug, Default, Clone)]
@@ -68,6 +69,33 @@ impl TextInput {
     pub fn clear(&mut self) {
         self.text.clear();
         self.cursor = 0;
+    }
+
+    /// Draw the text and its cursor on one line, keeping the cursor in sight.
+    pub fn render(&self, area: Rect, buf: &mut Buffer) {
+        let (x, y, room) = (area.x, area.y, area.width as usize);
+        if room == 0 || area.height == 0 {
+            return;
+        }
+        // Count columns, because some characters are two wide.
+        let (before, at, after) = self.parts();
+        let mut start = before.len();
+        let mut used = at.and_then(|c| c.width()).unwrap_or(1).max(1);
+        for (i, c) in before.char_indices().rev() {
+            used += c.width().unwrap_or(0);
+            if used > room {
+                break;
+            }
+            start = i;
+        }
+        let style = Style::default();
+        buf.set_stringn(x, y, " ".repeat(room), room, style);
+        let left = |x: u16| (area.right() - x) as usize;
+        let (x, _) = buf.set_stringn(x, y, &before[start..], room, style);
+        let cursor = at.unwrap_or(' ').to_string();
+        let reversed = style.add_modifier(Modifier::REVERSED);
+        let (x, _) = buf.set_stringn(x, y, cursor, left(x), reversed);
+        buf.set_stringn(x, y, after, left(x), style);
     }
 
     /// Text before cursor, cursor char, text after cursor (for rendering).

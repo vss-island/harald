@@ -2,6 +2,7 @@ pub mod layout;
 pub mod sidebar;
 pub mod main_area;
 pub mod dialogs;
+pub mod publish;
 pub mod status_bar;
 
 #[cfg(test)]

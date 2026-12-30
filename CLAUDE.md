@@ -48,7 +48,7 @@ Herald is a TUI session orchestrator that manages multiple concurrent Claude Cod
 | `src/host/screen.rs` | Terminal emulation (`alacritty_terminal`), drawing, and snapshots for reconnecting clients |
 | `src/host/protocol.rs` | Host/client framing. Hosts outlive upgrades, so keep it compatible |
 | `src/input/term_keys.rs` | Key, paste and mouse wheel encoding for hosted sessions |
-| `src/diff/` | Diff view: `load.rs` runs git, `parse.rs` parses its output, `comment.rs` turns comments on lines into a prompt, `view.rs` holds state and draws |
+| `src/diff/` | Diff view: `load.rs` runs git, `parse.rs` parses its output, `comment.rs` turns comments on lines into a prompt, `publish.rs` commits, pushes and opens pull requests, `view.rs` holds state and draws |
 | `scripts/herald-hook.py` | Primary hook script (Python); `herald-hook.sh` is the bash fallback |
 
 ### Session Backends
