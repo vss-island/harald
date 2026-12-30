@@ -37,6 +37,7 @@ def main():
             "hook_event_name": event.get("hook_event_name"),
             "tool_name": event.get("tool_name"),
             "tool_use_id": event.get("tool_use_id"),
+            "notification_type": event.get("notification_type"),
         })
     except (json.JSONDecodeError, TypeError):
         redacted = event_raw

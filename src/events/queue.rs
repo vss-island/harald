@@ -175,6 +175,10 @@ impl AttentionQueue {
         false
     }
 
+    pub fn get(&self, session_id: &SessionId) -> Option<&QueueEntry> {
+        self.entries.get(session_id)
+    }
+
     /// Drop whatever the session is waiting for.
     pub fn remove(&mut self, session_id: &SessionId) -> bool {
         self.entries.remove(session_id).is_some()
@@ -220,10 +224,6 @@ impl AttentionQueue {
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
-
-    pub fn get(&self, session_id: &SessionId) -> Option<&QueueEntry> {
-        self.entries.get(session_id)
-    }
 }
 
 #[cfg(test)]
@@ -238,6 +238,7 @@ mod tests {
             tool_use_id: tool_use_id.map(|s| s.to_string()),
             tool_input: None,
             cwd: None,
+            notification_type: None,
         }
     }
 
