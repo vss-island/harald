@@ -190,6 +190,10 @@ pub struct App {
     /// When the user last typed after a session failed to start. What they type
     /// is meant for that session, so it must not work as commands here.
     typing_ahead: Option<Instant>,
+    /// When a session last started, or the key for it was last pressed in a
+    /// session. That key works again in the new session, so holding it down
+    /// would start one after another.
+    last_new_session: Option<Instant>,
     /// Shown in the status bar until the next key press.
     error: Option<String>,
     /// Channel for sending events into the main loop (used to spawn hook listeners)
@@ -233,6 +237,7 @@ impl App {
             project: std::env::current_dir().unwrap_or_default(),
             pending_launch: None,
             typing_ahead: None,
+            last_new_session: None,
             diff: None,
             publish: None,
             publish_runs: 0,
@@ -702,6 +707,8 @@ impl App {
         }
         self.dialog.visible = false;
         self.open_session(id);
+        // Keys pressed while it started are handled after this.
+        self.last_new_session = Some(Instant::now());
     }
 
     /// Show what the selected session has changed.
@@ -1172,6 +1179,24 @@ impl App {
             return;
         }
 
+        if config::key_matches(&key, &self.keybindings.main_area.new_session) {
+            let now = Instant::now();
+            let last = self.last_new_session.replace(now);
+            if last.is_some_and(|last| now - last < TYPING_PAUSE) {
+                return;
+            }
+            self.flush_key_batch();
+            // The session on screen may not be the one selected in the sidebar.
+            // If its folder is gone, starting there fails, and says so.
+            self.select_active_session();
+            let id = self.active_session_id.as_ref();
+            if let Some(session) = id.and_then(|id| self.session_manager.get(id)) {
+                self.project = session.working_dir.clone();
+            }
+            self.new_session();
+            return;
+        }
+
         // Scroll keybindings — intercepted, not forwarded, unless a full-screen
         // program is showing: it has no scrollback, so it gets the key.
         let full_screen = self.active_hosted().is_some_and(|c| c.screen().alternate_screen());
@@ -1603,7 +1628,9 @@ impl App {
                 hint(&main_area.return_to_sidebar, "sidebar", HintAction::MainArea),
             ];
             if self.focus == Focus::MainArea {
-                // The only one of these keys that works there goes first.
+                // The keys that work there go first.
+                hints[1] = hint(&main_area.new_session, "new", HintAction::MainArea);
+                hints.swap(0, 1);
                 hints.rotate_right(1);
             }
             hints
@@ -1792,6 +1819,39 @@ mod tests {
             name: None,
         };
         assert_eq!(app.pending_launch, Some(wanted));
+    }
+
+    #[tokio::test]
+    async fn a_key_in_a_session_starts_another_in_its_project() {
+        let mut app = make_app();
+        let dir = tempfile::tempdir().unwrap();
+        for id in ["one", "two"] {
+            let path = dir.path().join(id);
+            std::fs::create_dir(&path).unwrap();
+            add_fake_session(&mut app, id);
+            app.session_manager.get_mut(&sid(id)).unwrap().working_dir = path;
+        }
+        // The first is on screen while the second is selected.
+        app.open_session(sid("one"));
+        app.focus = Focus::Sidebar;
+        app.handle_key(KeyEvent::from(KeyCode::Char('j'))).await;
+        app.handle_key(KeyEvent::from(KeyCode::Tab)).await;
+        assert_eq!(app.project, dir.path().join("two"));
+        assert!(app.hints()[1].0.contains("C-\\:new"));
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('4'), KeyModifiers::CONTROL)).await;
+        assert_eq!(app.pending_launch.take().unwrap().project, dir.path().join("one"));
+
+        // Holding the key down does nothing more, until it is released.
+        app.handle_key(KeyEvent::new(KeyCode::Char('4'), KeyModifiers::CONTROL)).await;
+        assert!(app.pending_launch.is_none());
+        app.last_new_session = Instant::now().checked_sub(TYPING_PAUSE);
+        std::fs::remove_dir(dir.path().join("one")).unwrap();
+        app.project = dir.path().join("two");
+        app.handle_key(KeyEvent::new(KeyCode::Char('4'), KeyModifiers::CONTROL)).await;
+        assert_eq!(app.pending_launch.as_ref().unwrap().project, dir.path().join("one"));
+        app.process_pending_launch().await;
+        assert!(app.error.unwrap().contains("Not a directory"));
     }
 
     #[tokio::test]

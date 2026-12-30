@@ -55,7 +55,7 @@ Once Herald is running:
 2. Type your first message. The session is named after it.
 3. To start somewhere else, press **`N`**: search your recent projects or type a path, and press **Enter**. You can also run the session in a new git worktree there.
 4. When a session needs attention, it appears in the main area. Type your response directly.
-5. Press **Ctrl+g** to return to the sidebar and check on other sessions.
+5. Press **Ctrl+g** to return to the sidebar and check on other sessions, or **Ctrl+\\** to start another one without leaving Claude.
 
 ## Keybindings
 
@@ -85,6 +85,7 @@ Click a session to open it, a project's name to start one there, `+ Other projec
 | Key | Action |
 |-----|--------|
 | `Ctrl+g` | Return to sidebar |
+| `Ctrl+\` | New session in the same project. To use another key, set `new_session` under `[keys.main_area]` in `herald.toml` |
 | `PageUp` / `PageDown` | Scroll |
 | Any other key | Forwarded to the active Claude Code session |
 
