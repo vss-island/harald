@@ -1,0 +1,16 @@
+---
+source: src/tui/publish.rs
+expression: "draw(&dialog, 60, 12)"
+---
+┌ Publish Changes ─────────────────────────────────────────┐
+│ Title:                                                   │
+│ Fix it                                                   │
+│                                                          │
+│   Commit                                                 │
+│   Commit and push                                        │
+│ ▸ Commit, push and open a pull request                   │
+│                                                          │
+│ The session is still working. Its files may change.      │
+│                                                          │
+│                                                          │
+└ Enter:go  Up/Down:choose  Esc:cancel ────────────────────┘

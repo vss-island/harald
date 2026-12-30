@@ -271,6 +271,52 @@ fn diff_comments_reach_the_prompt() {
     herald.wait_for("Please address these review comments");
 }
 
+#[test]
+fn changes_become_a_pull_request() {
+    let home = home();
+    replace_claude(home.path(), "#!/bin/sh\necho made > made.txt\necho ready\nexec cat\n");
+    let gh = home.path().join("bin/gh");
+    std::fs::write(
+        &gh,
+        "#!/bin/sh\n[ \"$2\" = list ] && exit\necho \"$*\" > \"$HOME/gh-args\"\n\
+         echo https://example.com/pull/1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let proj = home.path().join("proj");
+    std::fs::create_dir(&proj).unwrap();
+    sh(
+        &proj,
+        "git init -q -b main . && git config user.name a && git config user.email a@example.com
+         git commit -q --allow-empty -m x && git init -q --bare ../remote.git
+         git remote add origin ../remote.git && git push -q origin main",
+    );
+    // A worktree lives elsewhere, so the remote needs a full path.
+    let remote = home.path().join("remote.git");
+    sh(&proj, &format!("git remote set-url origin {}", remote.display()));
+
+    let mut herald = Herald::start_in(home.path(), &proj);
+    herald.wait_for("SIDEBAR");
+    herald.send("n");
+    herald.wait_for("NEW SESSION");
+    herald.send("demo\r\r\r \r");
+    herald.wait_for(":launch");
+    herald.send("add a file\r");
+    herald.wait_for("ready");
+    herald.send("\x07v");
+    herald.wait_for("made.txt");
+    herald.send("P");
+    herald.wait_for("Publish Changes");
+    herald.send(" now\x1b[A\r");
+    herald.wait_for("Opened https://example.com/pull/1");
+    let args = std::fs::read_to_string(home.path().join("gh-args")).unwrap();
+    assert!(args.contains("--title add a file now --body - add a file now --base main"), "{args}");
+    herald.send("\r");
+    herald.wait_for("No changes");
+    let branches = sh(&remote, "git log --format=%s --name-only -1 --branches='herald/*'");
+    assert!(branches.contains("add a file now") && branches.contains("made.txt"), "{branches}");
+}
+
 /// A program that names itself in a file and never ends by itself.
 const NAMED_CLAUDE: &str = "#!/bin/sh\necho $$ > \"$HOME/pid\"\necho ready\nwhile :; do sleep 1; done\n";
 

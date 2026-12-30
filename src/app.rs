@@ -13,6 +13,7 @@ use tokio::sync::mpsc;
 use crate::config::{self, DialogKeys, DiffKeys, KeyBindings, SidebarKeys};
 use crate::diff::comment::{self, Comment};
 use crate::diff::load::{self, LoadedDiff};
+use crate::diff::publish;
 use crate::diff::view::{DiffView, Move};
 use crate::events::queue::AttentionQueue;
 use crate::events::types::{HookEvent, HookEventName};
@@ -27,6 +28,7 @@ use crate::session::state_machine::{self, SessionEvent};
 use crate::tui::dialogs::{NewSessionDialog, TextInput};
 use crate::tui::layout;
 use crate::tui::main_area::{HostedArea, MainArea};
+use crate::tui::publish::{Progress, PublishDialog};
 use crate::tui::sidebar::Sidebar;
 
 /// Which part of the UI has keyboard focus.
@@ -80,6 +82,7 @@ enum DiffAction {
     Refresh,
     Comment,
     SendComments,
+    Publish,
 }
 
 fn resolve_diff_action(key: &KeyEvent, dk: &DiffKeys) -> Option<DiffAction> {
@@ -97,6 +100,7 @@ fn resolve_diff_action(key: &KeyEvent, dk: &DiffKeys) -> Option<DiffAction> {
         (&dk.refresh, DiffAction::Refresh),
         (&dk.comment, DiffAction::Comment),
         (&dk.send_comments, DiffAction::SendComments),
+        (&dk.publish, DiffAction::Publish),
     ];
     bindings.iter()
         .find(|(keys, _)| config::key_matches(key, keys))
@@ -132,6 +136,8 @@ pub struct App {
     pub dialog: NewSessionDialog,
     /// Open while the focus is `Focus::Diff`.
     diff: Option<DiffView>,
+    /// Drawn over the diff view.
+    publish: Option<PublishDialog>,
     /// Comments that were not sent before their diff view was closed.
     unsent_comments: HashMap<SessionId, Vec<Comment>>,
     pub last_keypress: Instant,
@@ -174,6 +180,7 @@ impl App {
             sidebar_index: 0,
             dialog: NewSessionDialog::default(),
             diff: None,
+            publish: None,
             unsent_comments: HashMap::new(),
             last_keypress: Instant::now(),
             should_quit: false,
@@ -311,7 +318,11 @@ impl App {
         match self.focus {
             Focus::Sidebar => {}
             Focus::Diff => {
-                if let Some(input) = self.diff.as_mut().and_then(|v| v.comment_input()) {
+                if let Some(dialog) = &mut self.publish {
+                    if matches!(dialog.progress, Progress::Editing) {
+                        paste_into_field(&mut dialog.title, text);
+                    }
+                } else if let Some(input) = self.diff.as_mut().and_then(|v| v.comment_input()) {
                     paste_into_field(input, text);
                 }
             }
@@ -559,7 +570,71 @@ impl App {
         Ok(())
     }
 
+    /// Ask how to publish the changes on screen.
+    fn open_publish(&mut self) {
+        let Some(id) = self.diff.as_ref().map(|v| v.session_id.clone()) else { return };
+        let Some(session) = self.session_manager.get(&id) else { return };
+        let suggestion = match session.prompt.trim() {
+            "" => &session.nickname,
+            prompt => prompt,
+        };
+        let busy = matches!(session.status, SessionStatus::Running { .. });
+        self.publish = Some(PublishDialog::new(id, suggestion, busy));
+    }
+
+    fn start_publish(&mut self) {
+        let (Some(dialog), Some(tx)) = (&mut self.publish, &self.event_tx) else { return };
+        let title = dialog.title.text.trim().to_string();
+        if title.is_empty() {
+            self.error = Some("The commit needs a title".to_string());
+            return;
+        }
+        let id = dialog.session_id.clone();
+        let Some(session) = self.session_manager.get(&id) else { return };
+        let dir = session.worktree_path.clone().unwrap_or_else(|| session.working_dir.clone());
+        let source = session.repo_path.clone();
+        let (step, tx) = (dialog.step(), tx.clone());
+        let task = tokio::spawn(async move {
+            let result = publish::publish(&dir, source.as_deref(), &title, step)
+                .await
+                .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(crate::AppEvent::Published { id, result });
+        });
+        dialog.progress = Progress::Working(task.abort_handle());
+    }
+
+    pub fn handle_published(&mut self, id: &SessionId, result: Result<String, String>) {
+        if let Some(dialog) = &mut self.publish {
+            // A dialog that was closed and opened again is not waiting for this.
+            if dialog.session_id == *id && matches!(dialog.progress, Progress::Working(_)) {
+                dialog.progress = Progress::Done(result);
+            }
+        }
+        if self.diff.as_ref().is_some_and(|v| v.session_id == *id) {
+            self.load_diff();
+        }
+    }
+
+    fn handle_publish_key(&mut self, key: KeyEvent) {
+        let Some(dialog) = &mut self.publish else { return };
+        match (&dialog.progress, key.code) {
+            (_, KeyCode::Esc) | (Progress::Done(_), KeyCode::Enter) => {
+                self.publish = None;
+                // Stopping part-way may have changed something.
+                self.load_diff();
+            }
+            (Progress::Editing, KeyCode::Enter) => self.start_publish(),
+            (Progress::Editing, KeyCode::Down | KeyCode::Tab) => dialog.next_step(),
+            (Progress::Editing, KeyCode::Up | KeyCode::BackTab) => dialog.previous_step(),
+            (Progress::Editing, _) => edit_text(&mut dialog.title, &key),
+            _ => {}
+        }
+    }
+
     fn handle_diff_key(&mut self, key: KeyEvent) {
+        if self.publish.is_some() {
+            return self.handle_publish_key(key);
+        }
         if let Some(input) = self.diff.as_mut().and_then(|v| v.comment_input()) {
             let save = match key.code {
                 KeyCode::Enter => true,
@@ -588,6 +663,7 @@ impl App {
                 }
             }
             DiffAction::SendComments => self.send_comments(),
+            DiffAction::Publish => self.open_publish(),
             DiffAction::Move(step) => view.move_cursor(step),
             DiffAction::SwitchScope => {
                 view.toggle_scope();
@@ -1004,6 +1080,9 @@ impl App {
         };
         if let Some(view) = &self.diff {
             view.render(content_area, buf);
+            if let Some(dialog) = &self.publish {
+                Widget::render(dialog, content_area, buf);
+            }
         } else if let Some(client) = self.active_hosted() {
             client.clear_dirty();
             let mut screen = client.screen();
@@ -1031,10 +1110,11 @@ impl App {
         let hints = if self.focus == Focus::Diff {
             let keys = &self.keybindings.diff;
             format!(
-                "{}:close {}:comment {}:send {}:scope",
+                "{}:close {}:comment {}:send {}:publish {}:scope",
                 config::format_key(&keys.close[0]),
                 config::format_key(&keys.comment[0]),
                 config::format_key(&keys.send_comments[0]),
+                config::format_key(&keys.publish[0]),
                 config::format_key(&keys.switch_scope[0]),
             )
         } else {

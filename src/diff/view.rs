@@ -4,7 +4,6 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::{Block, Borders, Widget};
-use unicode_width::UnicodeWidthChar;
 
 use super::comment::{Anchor, Comment};
 use super::load::{LoadedDiff, Scope};
@@ -331,28 +330,7 @@ impl DiffView {
         let label = Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD);
         if let Some((_, input)) = &self.editing {
             let (x, _) = buf.set_stringn(x, y, " Comment: ", width, label);
-            let room = (area.right() - 2 - x) as usize;
-            // Keep the cursor in sight, counting columns because some
-            // characters are two wide.
-            let (before, at, after) = input.parts();
-            let mut start = before.len();
-            let mut used = 1;
-            for (i, c) in before.char_indices().rev() {
-                used += c.width().unwrap_or(0);
-                if used >= room {
-                    break;
-                }
-                start = i;
-            }
-            let text = Style::default();
-            buf.set_style(Rect { x, y, width: room as u16, height: 1 }, text);
-            let blank = " ".repeat(room);
-            buf.set_stringn(x, y, blank, room, text);
-            let (x, _) = buf.set_stringn(x, y, &before[start..], room, text);
-            let cursor = at.unwrap_or(' ').to_string();
-            let room = (area.right() - 2 - x) as usize;
-            let (x, _) = buf.set_stringn(x, y, cursor, room, text.add_modifier(Modifier::REVERSED));
-            buf.set_stringn(x, y, after, (area.right() - 2 - x) as usize, text);
+            input.render(Rect { x, y, width: area.right() - 2 - x, height: 1 }, buf);
         } else if let Some(comment) = self.comment_at(self.cursor) {
             buf.set_stringn(x, y, format!(" {} ", comment.text), width, label);
         }
