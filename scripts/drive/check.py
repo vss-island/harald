@@ -88,6 +88,9 @@ def attention(d):
     new_session(d)
     say(d, "run: touch made")
     d.wait("Do you want to proceed?")
+    # Claude Code shows a prompt before it tells Herald. One that Herald hears of
+    # after the user has left is news, and Herald rightly opens it.
+    d.wait("1 need attention")
     sidebar(d)
     # Longer than Herald takes to look for events that it has missed, and than it
     # waits before it opens a session for somebody who does nothing.
@@ -219,7 +222,7 @@ def check(args):
             d.start(None, args.backend, args.size, args.binary)
             scenario(d)
         except (Failure, OSError) as error:
-            problem = str(error)
+            problem = f"{error}\n{d.log()}"
             try:
                 picture(f"failed-{name}")
             except (Failure, OSError, subprocess.SubprocessError):

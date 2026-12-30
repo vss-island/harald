@@ -185,6 +185,11 @@ class Drive:
     def screen(self, colors=False):
         return self.tmux("capture-pane", "-p", *(["-e", "-N"] if colors else []))
 
+    def log(self, lines=15):
+        """The end of Herald's log, with the events it received and when."""
+        logs = sorted((self.root / "home").glob("**/herald/logs/herald-*.log"))
+        return "\n".join(logs[-1].read_text().splitlines()[-lines:]) if logs else ""
+
     def shot(self, target):
         target = Path(target).resolve()
         target.parent.mkdir(parents=True, exist_ok=True)
