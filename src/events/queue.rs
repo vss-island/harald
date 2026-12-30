@@ -102,9 +102,10 @@ impl AttentionQueue {
             }
         }
 
-        // Only replace if new priority >= existing
+        // Only replace if new priority >= existing. What the user has seen makes
+        // way for anything new.
         if let Some(existing) = self.entries.get(&event.session_id) {
-            if priority < existing.priority {
+            if priority < existing.priority && !existing.seen {
                 return false;
             }
         }
@@ -576,6 +577,18 @@ mod tests {
         // Re-enter after cooldown expired
         let e2 = make_event("s1", HookEventName::PermissionRequest, Some("t2"));
         assert!(q.process_event_at(&e2, now + Duration::from_secs(6)));
+    }
+
+    #[test]
+    fn a_seen_error_makes_way_for_a_prompt() {
+        let mut q = AttentionQueue::new();
+        let ask = make_event("s1", HookEventName::PermissionRequest, Some("t1"));
+        q.process_event(&make_event("s1", HookEventName::PostToolUseFailure, None));
+        assert!(!q.process_event(&ask));
+        q.mark_seen(&sid("s1"));
+        assert!(q.next_to_show().is_none());
+        assert!(q.process_event(&ask));
+        assert_eq!(q.next_to_show().unwrap().priority, Priority::High);
     }
 
     // ── Stale entries ──

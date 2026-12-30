@@ -117,8 +117,11 @@ def crash(d):
     new_session(d, "remember")
     say(d, "slow: 1")
     d.wait("[running]")
-    # Long enough for Claude Code to finish and find nobody to tell.
-    d.restart(down=3)
+    d.crash()
+    # Claude Code finishes, finds nobody to tell, and leaves a note.
+    until(lambda: any('"Stop"' in note.read_text() for note in d.root.glob("**/*.buffer")),
+          "Claude Code to finish without Herald")
+    d.launch()
     d.wait("You said: slow: 1")
     d.wait("[done]")
     d.key("Enter")
@@ -198,8 +201,7 @@ SCENARIOS = [conversation, permission, background, attention, crash, changes, pu
 
 
 def git(d, *args):
-    env = {"HOME": str(d.root / "home"), "PATH": "/usr/local/bin:/usr/bin:/bin:/opt/homebrew/bin"}
-    out = subprocess.run(["git", *args], cwd=d.state()["folder"], env=env,
+    out = subprocess.run(["git", *args], cwd=d.state()["folder"], env=d.git_env(),
                          capture_output=True, text=True)
     if out.returncode:
         raise Failure(f"git {args[0]}: {out.stderr.strip()}")
@@ -228,7 +230,9 @@ def check(args):
             except (Failure, OSError, subprocess.SubprocessError):
                 pass  # The text of the screen is in the message already.
         finally:
-            d.stop()
+            # Not one with the same name that was already running.
+            if d.started:
+                d.stop()
         took = time.monotonic() - began
         print(f"{'FAILED' if problem else 'ok':6} {scenario.__doc__} ({took:.1f} s)", flush=True)
         if problem:

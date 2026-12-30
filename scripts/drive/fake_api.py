@@ -64,7 +64,7 @@ def tool(name, args):
 
 def working_dir(body):
     """The session's folder, which Claude Code names in its instructions."""
-    found = re.search(r"[Ww]orking directory: ([^\\\n\"]+)", json.dumps(body))
+    found = re.search(r"[Ww]orking directory: ([^\\\n\"]+)", json.dumps(body, ensure_ascii=False))
     return found.group(1).strip() if found else "."
 
 

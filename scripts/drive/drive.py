@@ -46,6 +46,7 @@ class Drive:
         # A short path, because Unix socket paths have a length limit.
         self.root = Path(f"/tmp/hd-{os.getuid()}-{name}")
         self.state_file = self.root / "drive.json"
+        self.started = False
 
     # ── Starting and stopping ───────────────────────────────────────
 
@@ -57,6 +58,7 @@ class Drive:
                 raise Failure(f"{tool} is not installed")
         binary = Path(binary).resolve() if binary else self.newest_binary()
         self.root.mkdir(mode=0o700)
+        self.started = True
         (self.root / "r").mkdir(mode=0o700)
         (self.root / "t").mkdir()
         home = self.root / "home"
@@ -72,7 +74,7 @@ class Drive:
             folder.mkdir()
             (folder / "README.md").write_text("# Shop\n")
             subprocess.run("git init -q && git add . && git commit -qm 'First commit'", shell=True,
-                           cwd=folder, check=True, env={**os.environ, "HOME": str(home)})
+                           cwd=folder, check=True, env=self.git_env())
         # Skips the first-run questions: theme, permission mode, and trust in the folder.
         (home / ".claude.json").write_text(json.dumps({
             "hasCompletedOnboarding": True, "theme": "dark",
@@ -121,13 +123,15 @@ class Drive:
         self.tmux("set", "-g", "remain-on-exit", "on")
         self.wait("Sessions")
 
-    def restart(self, down=0):
+    def restart(self):
+        self.crash()
+        self.launch()
+
+    def crash(self):
         pid = int(self.tmux("display", "-p", "#{pane_pid}"))
         os.kill(pid, signal.SIGKILL)
         self.tmux("kill-server")
         until(lambda: self.tmux("ls", check=False) == "", "the old terminal to close")
-        time.sleep(down)
-        self.launch()
 
     def stop(self):
         if not self.root.exists():
@@ -209,6 +213,10 @@ class Drive:
             raise Failure("the browser saved no picture; try a name ending in .html")
 
     # ── Plumbing ────────────────────────────────────────────────────
+
+    def git_env(self):
+        """An environment in which git can't find any repository of the user's."""
+        return {"HOME": str(self.root / "home"), "PATH": os.environ["PATH"]}
 
     @staticmethod
     def output(*command):
@@ -354,6 +362,9 @@ def main():
     command("check", ("only", {"nargs": "*", "help": "scenarios to run (default: all)"}), *setup,
             ("--shots", {"help": "folder to save pictures in"}))
     args = parser.parse_args()
+    # The name is part of paths, and of patterns that find processes.
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", args.name):
+        parser.error("--name may only have letters, digits, - and _")
     drive = Drive(args.name)
     try:
         if args.command == "start":
