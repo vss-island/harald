@@ -1,9 +1,12 @@
 //! Runs git to collect the changes in a session's directory.
 
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
 use anyhow::{Context, Result};
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
 use super::parse::{parse, Diff};
@@ -37,6 +40,8 @@ pub struct LoadedDiff {
     pub diff: Diff,
     /// What the files are compared with, for the title.
     pub base: String,
+    /// New files and folders that git could not show.
+    pub skipped: usize,
 }
 
 fn git(dir: &Path) -> Command {
@@ -74,19 +79,16 @@ pub async fn load(dir: &Path, source_repo: Option<&Path>, scope: Scope) -> Resul
     // the index, so the session's own index is left alone.
     let index = run(git(&root).args(["rev-parse", "--git-path", "index"])).await?;
     let scratch = Scratch::copy(&root.join(index)).await?;
-    run(git(&root)
-        .env("GIT_INDEX_FILE", &scratch.0)
-        .args(["add", "--intent-to-add", "--", ".", HOOK_SETTINGS]))
-    .await?;
+    let skipped = add_new_files(&root, &scratch.0).await?;
 
     let mut child = git(&root)
         .env("GIT_INDEX_FILE", &scratch.0)
         .args(["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff"])
-        .args(["--no-textconv", "--find-renames", "--src-prefix=a/", "--dst-prefix=b/"])
+        .args(["--submodule=short", "--no-textconv", "--find-renames", "--src-prefix=a/", "--dst-prefix=b/"])
         .args([target.as_str(), "--"])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
         .spawn()
         .context("running git diff")?;
     let mut bytes = Vec::new();
@@ -101,7 +103,63 @@ pub async fn load(dir: &Path, source_repo: Option<&Path>, scope: Scope) -> Resul
     }
     let mut diff = parse(&String::from_utf8_lossy(&bytes));
     diff.truncated = truncated;
-    Ok(LoadedDiff { diff, base })
+    Ok(LoadedDiff { diff, base, skipped })
+}
+
+/// Mark new files in the index at `index`. Returns how many entries could not
+/// be marked, such as repositories inside this one and unreadable files. git
+/// refuses to add anything if one of these is in the list.
+async fn add_new_files(root: &Path, index: &Path) -> Result<usize> {
+    let output = git(root)
+        .env("GIT_INDEX_FILE", index)
+        .args(["ls-files", "--others", "--exclude-standard", "-z", "--", ".", HOOK_SETTINGS])
+        .output()
+        .await
+        .context("running git")?;
+    if !output.status.success() {
+        anyhow::bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
+    }
+    let root_dir = root.to_path_buf();
+    let (names, mut skipped) = tokio::task::spawn_blocking(move || {
+        let (mut names, mut count, mut skipped) = (Vec::new(), 0, 0);
+        for name in output.stdout.split(|&b| b == 0).filter(|n| !n.is_empty()) {
+            let path = root_dir.join(OsStr::from_bytes(name));
+            let readable = !name.ends_with(b"/")
+                && (path.is_symlink() || std::fs::File::open(&path).is_ok());
+            if readable {
+                names.extend_from_slice(name);
+                names.push(0);
+                count += 1;
+            } else {
+                skipped += 1;
+            }
+        }
+        ((names, count), skipped)
+    })
+    .await?;
+    let (names, count) = names;
+    if count == 0 {
+        return Ok(skipped);
+    }
+    let mut child = git(root)
+        .env("GIT_INDEX_FILE", index)
+        .env("GIT_LITERAL_PATHSPECS", "1")
+        .args(["add", "--intent-to-add", "--pathspec-from-file=-", "--pathspec-file-nul"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("running git add")?;
+    let mut stdin = child.stdin.take().context("writing to git add")?;
+    // A failed write shows in the exit status.
+    let _ = stdin.write_all(&names).await;
+    drop(stdin);
+    if !child.wait().await?.success() {
+        // For example, a file was deleted in the meantime. The changes to
+        // files that git already knows are still worth showing.
+        skipped += count;
+    }
+    Ok(skipped)
 }
 
 /// The commit the branch started from, and the name of what it came from.
@@ -243,5 +301,32 @@ pub mod tests {
         let loaded = load(dir.path(), None, Scope::Uncommitted).await.unwrap();
         assert_eq!(names(&loaded), ["a.txt"]);
         assert_eq!((loaded.diff.added(), loaded.diff.removed()), (1, 0));
+    }
+
+    #[tokio::test]
+    async fn entries_git_cannot_add_do_not_hide_the_rest() {
+        let dir = repo();
+        sh(
+            dir.path(),
+            "echo two >> a.txt; echo n > '*.txt'; ln -s nowhere link; git init -q empty; echo x > empty/x
+             git clone -q . nested",
+        );
+        let loaded = load(dir.path(), None, Scope::Uncommitted).await.unwrap();
+        assert_eq!(names(&loaded), ["*.txt", "a.txt", "link"]);
+        assert_eq!(loaded.skipped, 2);
+    }
+
+    #[tokio::test]
+    async fn submodule_changes_are_shown_whatever_the_settings() {
+        let dir = repo();
+        sh(
+            dir.path(),
+            "git clone -q . nested; git add nested 2> /dev/null; git commit -qm nested
+             git config diff.submodule log
+             cd nested; git config user.email t@example.com; git config user.name t
+             git commit -q --allow-empty -m more",
+        );
+        let loaded = load(dir.path(), None, Scope::Uncommitted).await.unwrap();
+        assert_eq!(names(&loaded), ["nested"]);
     }
 }

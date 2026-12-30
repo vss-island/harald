@@ -126,7 +126,25 @@ impl Drop for Herald {
     }
 }
 
-fn home() -> tempfile::TempDir {
+/// A home directory for one test. Session hosts outlive Herald on purpose, so
+/// the ones still running are stopped at the end.
+struct Home(tempfile::TempDir);
+
+impl Home {
+    fn path(&self) -> &Path {
+        self.0.path()
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        // The program ends when its host's terminal closes.
+        let pattern = format!("__host {}/", self.path().display());
+        let _ = std::process::Command::new("pkill").args(["-KILL", "-f", &pattern]).status();
+    }
+}
+
+fn home() -> Home {
     // A short path, because Unix socket paths have a length limit.
     let home = tempfile::Builder::new().prefix("h").tempdir_in("/tmp").unwrap();
     let bin = home.path().join("bin");
@@ -148,7 +166,7 @@ fn home() -> tempfile::TempDir {
     )
     .unwrap();
     std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
-    home
+    Home(home)
 }
 
 #[test]
@@ -351,5 +369,14 @@ fn an_ended_session_stops_asking_for_attention() {
     herald.wait_for("1 need attention");
     herald.send("quit\r");
     herald.wait_for("stopped");
+    herald.wait_for("all clear");
+
+    // A late event does not bring it back.
+    let mut stream = std::os::unix::net::UnixStream::connect(home.path().join(&socket)).unwrap();
+    stream.write_all(format!("{event}\n").as_bytes()).unwrap();
+    drop(stream);
+    std::thread::sleep(Duration::from_millis(300));
+    herald.send("\x07");
+    herald.wait_for("SIDEBAR");
     herald.wait_for("all clear");
 }

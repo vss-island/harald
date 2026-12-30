@@ -266,6 +266,9 @@ impl DiffView {
             1 => title.push_str(" — 1 comment"),
             n => title.push_str(&format!(" — {n} comments")),
         }
+        if let Content::Loaded(LoadedDiff { skipped: 1.., .. }) = &self.content {
+            title.push_str(" (some new files or folders not shown)");
+        }
         title.push(' ');
         title
     }
@@ -417,7 +420,7 @@ mod tests {
                 text += &format!("+{name} {i}\n");
             }
         }
-        LoadedDiff { diff: parse(&text), base: "last commit".into() }
+        LoadedDiff { diff: parse(&text), base: "last commit".into(), skipped: 0 }
     }
 
     fn view(files: &[(&str, usize)], height: u16) -> DiffView {
@@ -447,7 +450,7 @@ mod tests {
         let text = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n\
                     @@ -1,3 +1,3 @@ fn main() {\n one\n-two\n+a line that is far too long to fit in here\n three\n\
                     diff --git a/old.md b/new.md\nrename from old.md\nrename to new.md\n";
-        v.finish_load(request, Ok(LoadedDiff { diff: parse(text), base: "last commit".into() }));
+        v.finish_load(request, Ok(LoadedDiff { diff: parse(text), base: "last commit".into(), skipped: 0 }));
         insta::assert_snapshot!(draw(&mut v, 60, 12));
     }
 
