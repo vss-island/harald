@@ -378,6 +378,15 @@ impl SessionManager {
         Ok(discovered)
     }
 
+    /// Whether killing this session also deletes a worktree and its branch.
+    pub fn kill_deletes_worktree(&self, session_id: &SessionId) -> bool {
+        let lost = |c: &HostClient| c.state() == client::LinkState::Lost;
+        self.sessions
+            .get(session_id)
+            .is_some_and(|s| s.worktree_path.is_some() && s.repo_path.is_some())
+            && !self.hosted.get(session_id).is_some_and(lost)
+    }
+
     /// Kill a session by ID.
     ///
     /// If its program cannot be stopped, the session and its worktree are kept.
