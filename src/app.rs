@@ -187,10 +187,8 @@ impl App {
 
         // Ignore events from sessions we don't manage (stale buffer events),
         // and late ones from sessions that have ended
-        match self.session_manager.get(&session_id) {
-            None => return,
-            Some(s) if matches!(s.status, SessionStatus::Stopped) => return,
-            Some(_) => {}
+        if self.session_manager.get(&session_id).is_none() || self.has_ended(&session_id) {
+            return;
         }
 
         tracing::info!(
@@ -236,6 +234,16 @@ impl App {
         self.session_manager.hosted(self.active_session_id.as_ref()?)
     }
 
+    /// Whether the session's program is known to have ended.
+    ///
+    /// The status does not tell, because dismissing a finished turn also sets
+    /// it to stopped.
+    fn has_ended(&self, id: &SessionId) -> bool {
+        self.session_manager
+            .hosted(id)
+            .is_some_and(|client| client.state() != LinkState::Running)
+    }
+
     /// Fit sessions to a terminal of this size.
     pub fn set_terminal_size(&mut self, area: Rect) {
         self.pane_area = crate::tui::main_area::inner_area(content_area(area));
@@ -249,10 +257,7 @@ impl App {
     ///
     /// Returns whether the screen needs drawing.
     pub fn handle_session_update(&mut self, id: &SessionId) -> bool {
-        let ended = self
-            .session_manager
-            .hosted(id)
-            .is_some_and(|client| client.state() != LinkState::Running);
+        let ended = self.has_ended(id);
         let mut status_changed = false;
         if ended {
             // Nobody can answer it any more.
@@ -850,7 +855,6 @@ impl App {
         Instant::now().duration_since(self.last_keypress) > self.idle_threshold
     }
 
-    /// Get sorted session IDs (stable ordering for sidebar).
     /// Point the sidebar at the session that is on screen.
     pub fn select_active_session(&mut self) {
         let ids = self.session_ids();
@@ -859,6 +863,7 @@ impl App {
         }
     }
 
+    /// Get sorted session IDs (stable ordering for sidebar).
     fn session_ids(&self) -> Vec<SessionId> {
         let mut ids: Vec<SessionId> = self
             .session_manager
@@ -1436,12 +1441,15 @@ mod tests {
         assert!(text.contains(&format!("\"{}\"", "é".repeat(40))), "{text}");
     }
 
-    #[test]
-    fn late_events_from_a_stopped_session_are_ignored() {
+    #[tokio::test]
+    async fn dismissed_session_can_ask_for_attention_again() {
         let mut app = make_app();
         add_fake_session(&mut app, "s1");
-        app.session_manager.get_mut(&sid("s1")).unwrap().status = SessionStatus::Stopped;
-        app.handle_hook_event(make_hook("s1", HookEventName::PermissionRequest));
+        app.handle_hook_event(make_hook("s1", HookEventName::Stop));
+        app.focus = Focus::Sidebar;
+        app.handle_key(KeyEvent::from(KeyCode::Char('d'))).await;
         assert!(app.attention_queue.is_empty());
+        app.handle_hook_event(make_hook("s1", HookEventName::PermissionRequest));
+        assert_eq!(app.attention_queue.len(), 1);
     }
 }
