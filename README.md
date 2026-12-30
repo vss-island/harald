@@ -95,7 +95,7 @@ Press `v` in the sidebar to see what a session has changed, new files included. 
 | `P` | Commit all changes, and optionally push them and open a pull request |
 | `r` | Refresh |
 | `c` | Comment on the line or file, or change its comment (save it empty to remove it) |
-| `s` | Put all comments in the session's prompt, ready to submit |
+| `s` | Open the session to give it the comments: `Ctrl+s` there puts them in the prompt, ready to submit |
 | `Esc` / `q` / `v` | Close |
 
 `P` commits everything the view shows as uncommitted. It never pushes to the main branch, so use a session with its own worktree for that. Pull requests need the [GitHub CLI](https://cli.github.com) (`gh`), signed in.

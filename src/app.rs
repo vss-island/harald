@@ -23,7 +23,7 @@ use crate::input::term_keys;
 use crate::input::tmux_keys::{self, TmuxKey};
 use crate::provider::registry::ProviderRegistry;
 use crate::session::manager::SessionManager;
-use crate::session::model::{AttentionReason, SessionId, SessionStatus};
+use crate::session::model::{SessionId, SessionStatus};
 use crate::session::state_machine::{self, SessionEvent};
 use crate::tui::dialogs::{NewSessionDialog, TextInput};
 use crate::tui::layout;
@@ -368,7 +368,7 @@ impl App {
         self.last_keypress = Instant::now();
 
         match self.focus {
-            Focus::MainArea => self.handle_main_area_key(key),
+            Focus::MainArea => self.handle_main_area_key(key).await,
             Focus::Dialog => self.handle_dialog_key(key).await,
             Focus::Diff => self.handle_diff_key(key),
             Focus::Sidebar => self.handle_sidebar_key(key),
@@ -516,8 +516,10 @@ impl App {
         }
     }
 
-    /// Put the comments in the session's prompt, for the user to look over and
-    /// submit.
+    /// Open the session that the comments are for.
+    ///
+    /// They are not inserted yet. The session may be asking a question, which
+    /// the text could answer, and only the user can reliably see that.
     fn send_comments(&mut self) {
         let Some(view) = &self.diff else { return };
         if view.comments().is_empty() {
@@ -525,49 +527,51 @@ impl App {
             return;
         }
         let id = view.session_id.clone();
-        let prompt = comment::to_prompt(view.comments());
-        match self.insert_prompt(&id, &prompt) {
+        self.close_diff();
+        self.active_session_id = Some(id);
+        self.scroll_offset = 0;
+        self.focus = Focus::MainArea;
+    }
+
+    /// Comments waiting to be inserted into the session on screen.
+    fn waiting_comments(&self) -> &[Comment] {
+        let id = self.active_session_id.as_ref();
+        id.and_then(|id| self.unsent_comments.get(id)).map_or(&[], Vec::as_slice)
+    }
+
+    /// Put the comments in the prompt of the session on screen, for the user to
+    /// look over and submit.
+    async fn insert_comments(&mut self) {
+        let Some(id) = self.active_session_id.clone() else { return };
+        let prompt = comment::to_prompt(self.waiting_comments());
+        match self.insert_prompt(&id, &prompt).await {
             Ok(()) => {
-                self.diff = None;
-                self.active_session_id = Some(id);
-                self.scroll_offset = 0;
-                self.focus = Focus::MainArea;
+                self.unsent_comments.remove(&id);
             }
-            Err(e) => self.error = Some(format!("Not sent: {e}")),
+            Err(e) => self.error = Some(format!("Not inserted: {e:#}")),
         }
     }
 
-    /// Paste text into a session that is ready for a prompt.
-    fn insert_prompt(&mut self, id: &SessionId, text: &str) -> anyhow::Result<()> {
-        let session = self.session_manager.get(id).context("the session is gone")?;
+    /// Paste text into a session without submitting it.
+    async fn insert_prompt(&mut self, id: &SessionId, text: &str) -> anyhow::Result<()> {
         if self.has_ended(id) {
-            anyhow::bail!("session has ended");
-        }
-        // The text could answer the question.
-        if let SessionStatus::NeedsAttention {
-            reason: AttentionReason::PermissionPrompt { .. }, ..
-        } = &session.status
-        {
-            anyhow::bail!("waiting for permission");
+            anyhow::bail!("the session has ended");
         }
         if let Some(client) = self.session_manager.hosted(id) {
             let mut screen = client.screen();
             // Without this mode, each line break would submit what came before.
             if !screen.bracketed_paste() {
-                anyhow::bail!("session is not ready");
+                anyhow::bail!("the session is not ready");
             }
             screen.scroll_to_bottom();
             client.send_input(term_keys::encode_paste(text, true));
-        } else {
-            let (pane, text) = (session.tmux_pane_id.0.clone(), text.to_string());
-            self.flush_key_batch();
-            tokio::spawn(async move {
-                if let Err(e) = crate::tmux::commands::paste(&pane, &text).await {
-                    tracing::error!("could not paste into the session: {e:#}");
-                }
-            });
+            return Ok(());
         }
-        Ok(())
+        let session = self.session_manager.get(id).context("the session is gone")?;
+        let pane = session.tmux_pane_id.0.clone();
+        self.flush_key_batch();
+        self.scroll_offset = 0;
+        crate::tmux::commands::paste_prompt(&pane, text).await
     }
 
     /// Ask how to publish the changes on screen.
@@ -714,8 +718,14 @@ impl App {
         self.scroll(if up { 3 } else { -3 });
     }
 
-    fn handle_main_area_key(&mut self, key: KeyEvent) {
+    async fn handle_main_area_key(&mut self, key: KeyEvent) {
         // Configurable key returns to sidebar (default: Ctrl+G)
+        if !self.waiting_comments().is_empty()
+            && config::key_matches(&key, &self.keybindings.main_area.insert_comments)
+        {
+            self.insert_comments().await;
+            return;
+        }
         if config::key_matches(&key, &self.keybindings.main_area.return_to_sidebar) {
             self.flush_key_batch();
             self.focus = Focus::Sidebar;
@@ -1116,6 +1126,13 @@ impl App {
                 config::format_key(&keys.send_comments[0]),
                 config::format_key(&keys.publish[0]),
                 config::format_key(&keys.switch_scope[0]),
+            )
+        } else if self.focus == Focus::MainArea && !self.waiting_comments().is_empty() {
+            let keys = &self.keybindings.main_area;
+            format!(
+                "{}:insert comments {}:sidebar",
+                config::format_key(&keys.insert_comments[0]),
+                config::format_key(&keys.return_to_sidebar[0]),
             )
         } else {
             format!(
@@ -1666,10 +1683,10 @@ mod tests {
         receive_diff(&mut app).await;
         assert!(render_app(&app).contains("quote it"));
 
-        // Text must not answer a permission prompt.
-        app.handle_hook_event(make_hook("s1", HookEventName::PermissionRequest));
+        // They are not inserted before the user has seen the session.
         app.handle_key(press(KeyCode::Char('s'))).await;
-        assert_eq!(app.focus, Focus::Diff);
-        assert!(render_app(&app).contains("waiting for permission"));
+        assert_eq!(app.focus, Focus::MainArea);
+        assert_eq!(app.waiting_comments().len(), 1);
+        assert!(render_app(&app).contains("C-s:insert"));
     }
 }

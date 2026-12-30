@@ -149,10 +149,12 @@ pub async fn send_keys_literal(pane_id: &str, keys: &str) -> Result<()> {
     Ok(())
 }
 
-/// Send a special key (Enter, Escape, etc.) to a pane.
 /// Paste text, telling the program that it is a paste if it asked for that.
 pub async fn paste(pane_id: &str, text: &str) -> Result<()> {
     use tokio::io::AsyncWriteExt;
+    // An escape could end the paste early and pass the rest off as typed keys.
+    let text: String =
+        text.chars().filter(|&c| !c.is_control() || matches!(c, '\n' | '\r' | '\t')).collect();
     let buffer = format!("herald-{}", uuid::Uuid::new_v4());
     // Through standard input, because arguments have a size limit.
     let mut load = tokio::process::Command::new("tmux")
@@ -177,10 +179,52 @@ pub async fn paste(pane_id: &str, text: &str) -> Result<()> {
     Ok(())
 }
 
+/// Paste a prompt into a program, but not into the shell it was started from,
+/// which would run it.
+pub async fn paste_prompt(pane_id: &str, text: &str) -> Result<()> {
+    let format = "#{pane_current_command}";
+    let output = run_tmux(args(&["display-message", "-p", "-t", pane_id, format])).await?;
+    if !output.success {
+        anyhow::bail!("the session is gone");
+    }
+    if is_shell(&output.stdout) {
+        anyhow::bail!("the session has ended");
+    }
+    paste(pane_id, text).await
+}
+
+fn is_shell(command: &str) -> bool {
+    let command = command.trim_start_matches('-');
+    let own = std::env::var("SHELL").unwrap_or_default();
+    command.is_empty()
+        || own.rsplit('/').next() == Some(command)
+        || matches!(
+            command,
+            "sh" | "bash" | "zsh" | "fish" | "dash" | "ash" | "ksh" | "mksh" | "csh" | "tcsh"
+                | "nu" | "elvish" | "xonsh" | "pwsh"
+        )
+}
+
+/// Send a special key (Enter, Escape, etc.) to a pane.
 pub async fn send_special_key(pane_id: &str, key: &str) -> Result<()> {
     let output = run_tmux(args(&["send-keys", "-t", pane_id, key])).await?;
     if !output.success {
         anyhow::bail!("failed to send key '{}' to '{}': {}", key, pane_id, output.stderr);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shells_are_recognized() {
+        for shell in ["sh", "-zsh", "bash", "fish", ""] {
+            assert!(is_shell(shell), "{shell}");
+        }
+        for program in ["claude", "node", "2.1.0"] {
+            assert!(!is_shell(program), "{program}");
+        }
+    }
 }

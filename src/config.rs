@@ -83,6 +83,7 @@ pub struct SidebarSection {
 #[derive(Debug, Default, Deserialize)]
 pub struct MainAreaSection {
     pub return_to_sidebar: Option<OneOrMany>,
+    pub insert_comments: Option<OneOrMany>,
     pub scroll_up: Option<OneOrMany>,
     pub scroll_down: Option<OneOrMany>,
 }
@@ -156,6 +157,8 @@ pub struct SidebarKeys {
 #[derive(Debug, Clone)]
 pub struct MainAreaKeys {
     pub return_to_sidebar: Vec<KeyEvent>,
+    /// Only taken from the session while there are comments for it.
+    pub insert_comments: Vec<KeyEvent>,
     pub scroll_up: Vec<KeyEvent>,
     pub scroll_down: Vec<KeyEvent>,
 }
@@ -220,6 +223,7 @@ impl Default for MainAreaKeys {
                 KeyCode::Char('g'),
                 KeyModifiers::CONTROL,
             )],
+            insert_comments: vec![KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL)],
             scroll_up: vec![
                 KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE),
                 KeyEvent::new(KeyCode::PageUp, KeyModifiers::SHIFT),
@@ -432,6 +436,10 @@ fn resolve_keybindings(keys: KeysSection) -> KeyBindings {
             return_to_sidebar: resolve(
                 ma.return_to_sidebar,
                 defaults.main_area.return_to_sidebar,
+            ),
+            insert_comments: resolve(
+                ma.insert_comments,
+                defaults.main_area.insert_comments,
             ),
             scroll_up: resolve(ma.scroll_up, defaults.main_area.scroll_up),
             scroll_down: resolve(ma.scroll_down, defaults.main_area.scroll_down),
