@@ -501,6 +501,8 @@ fn a_failed_kill_keeps_the_worktree() {
     herald.send("\x07");
     herald.wait_for("SIDEBAR");
     herald.send("x");
+    herald.wait_for("y: kill and delete worktree");
+    herald.send("y");
     herald.wait_for("Not killed");
     herald.wait_for("new-session");
     assert_eq!(worktrees(), 2);
@@ -509,7 +511,10 @@ fn a_failed_kill_keeps_the_worktree() {
     sh(home.path(), &format!("kill -CONT {host}"));
     herald.wait_for("stopped");
     herald.send("x");
+    herald.wait_for("y: kill and delete worktree");
+    herald.send("y");
     herald.wait_for("Press 'n'");
+    assert_eq!(worktrees(), 1);
     assert_eq!(sh(home.path(), &format!("ps -o pid= -p {program}")), "");
 }
 
