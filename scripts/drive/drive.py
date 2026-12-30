@@ -88,7 +88,13 @@ class Drive:
         cols, rows = size.split("x")
         self.save({"api": api.pid, "folder": str(folder), "binary": str(binary),
                    "backend": backend, "cols": cols, "rows": rows})
-        until(lambda: port_file.exists() and port_file.read_text(), "the stand-in API to start")
+
+        def ready():
+            if api.poll() is not None:
+                raise Failure(f"the stand-in API ended:\n{(self.root / 'api.log').read_text()}")
+            return port_file.exists() and port_file.read_text()
+
+        until(ready, "the stand-in API to start")
         self.launch()
 
     def launch(self):
@@ -126,15 +132,21 @@ class Drive:
     def stop(self):
         if not self.root.exists():
             return
-        self.tmux("kill-server", check=False)
+        # Everything is killed at once: Claude Code writes files when it is asked
+        # to end, which would bring the folder back after it is deleted.
         own = {**os.environ, "TMUX_TMPDIR": str(self.root / "t")}
         own.pop("TMUX", None)
-        subprocess.run(["tmux", "kill-server"], env=own, capture_output=True)
-        # Session hosts outlive Herald on purpose. Their programs end with them.
-        subprocess.run(["pkill", "-KILL", "-f", f"__host {self.root}/s/"], capture_output=True)
+        pids = subprocess.run(["tmux", "display", "-p", "#{pid}"], env=own,
+                              capture_output=True, text=True).stdout.split()
+        pids += self.tmux("display", "-p", "#{pid}", check=False).split()
+        # Session hosts outlive Herald on purpose.
+        pids += subprocess.run(["pgrep", "-f", f"__host {self.root}/s/"],
+                               capture_output=True, text=True).stdout.split()
         if self.state_file.exists():
+            pids.append(self.state()["api"])
+        for pid in with_descendants({int(p) for p in pids}):
             try:
-                os.kill(self.state()["api"], signal.SIGKILL)
+                os.kill(pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
         for _ in range(20):
@@ -220,6 +232,16 @@ def until(ready, what, timeout=30, screen=None):
             shown = f"\n{screen()}" if screen else ""
             raise Failure(f"waited {timeout:g} s for {what}{shown}")
         time.sleep(0.05)
+
+
+def with_descendants(pids):
+    """These processes and all that they started."""
+    table = subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True).stdout
+    parents = [tuple(map(int, line.split())) for line in table.splitlines()]
+    found = set(pids)
+    while more := {pid for pid, parent in parents if parent in found} - found:
+        found |= more
+    return found
 
 
 def find_browser():

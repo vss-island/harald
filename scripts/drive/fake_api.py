@@ -14,7 +14,8 @@ import json
 import re
 import sys
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+from socketserver import ThreadingTCPServer
 
 
 def last_message(body):
@@ -122,8 +123,16 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(stream.encode(), "text/event-stream")
 
 
+class Server(ThreadingTCPServer):
+    """Not an HTTPServer, which looks up this computer's name first. On a Mac
+    that can take longer than a test."""
+
+    daemon_threads = True
+    request_queue_size = 32
+
+
 if __name__ == "__main__":
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server = Server(("127.0.0.1", 0), Handler)
     with open(sys.argv[1], "w") as f:
-        f.write(str(server.server_port))
+        f.write(str(server.server_address[1]))
     server.serve_forever()
