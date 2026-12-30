@@ -188,6 +188,23 @@ fn home() -> Home {
 }
 
 #[test]
+fn ctrl_backslash_starts_a_session_from_inside_one() {
+    let home = home();
+    let mut herald = Herald::start(home.path());
+    herald.new_session();
+    herald.wait_for("args: --settings");
+    herald.send("first\r");
+    herald.wait_for("heard: first");
+    herald.send("\x1c");
+    herald.wait("an empty second session", |text| {
+        text.contains("args: --settings") && !text.contains("heard: first")
+    });
+    herald.wait_for("TERMINAL");
+    herald.send("second\r");
+    herald.wait_for("heard: second");
+}
+
+#[test]
 fn session_survives_a_herald_crash() {
     let home = home();
     let mut herald = Herald::start(home.path());

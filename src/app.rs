@@ -1170,6 +1170,15 @@ impl App {
             return;
         }
 
+        if config::key_matches(&key, &self.keybindings.main_area.new_session) {
+            self.flush_key_batch();
+            // The session on screen may not be the one selected in the sidebar.
+            self.select_active_session();
+            self.use_selected_project();
+            self.new_session();
+            return;
+        }
+
         // Scroll keybindings — intercepted, not forwarded, unless a full-screen
         // program is showing: it has no scrollback, so it gets the key.
         let full_screen = self.active_hosted().is_some_and(|c| c.screen().alternate_screen());
@@ -1588,7 +1597,9 @@ impl App {
                 hint(&main_area.return_to_sidebar, "sidebar", HintAction::MainArea),
             ];
             if self.focus == Focus::MainArea {
-                // The only one of these keys that works there goes first.
+                // The keys that work there go first.
+                hints[1] = hint(&main_area.new_session, "new", HintAction::MainArea);
+                hints.swap(0, 1);
                 hints.rotate_right(1);
             }
             hints
@@ -1777,6 +1788,28 @@ mod tests {
             name: None,
         };
         assert_eq!(app.pending_launch, Some(wanted));
+    }
+
+    #[tokio::test]
+    async fn a_key_in_a_session_starts_another_in_its_project() {
+        let mut app = make_app();
+        let dir = tempfile::tempdir().unwrap();
+        for id in ["one", "two"] {
+            let path = dir.path().join(id);
+            std::fs::create_dir(&path).unwrap();
+            add_fake_session(&mut app, id);
+            app.session_manager.get_mut(&sid(id)).unwrap().working_dir = path;
+        }
+        // The first is on screen while the second is selected.
+        app.open_session(sid("one"));
+        app.focus = Focus::Sidebar;
+        app.handle_key(KeyEvent::from(KeyCode::Char('j'))).await;
+        app.handle_key(KeyEvent::from(KeyCode::Tab)).await;
+        assert_eq!(app.project, dir.path().join("two"));
+        assert!(app.hints()[1].0.contains("C-\\:new"));
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('4'), KeyModifiers::CONTROL)).await;
+        assert_eq!(app.pending_launch.unwrap().project, dir.path().join("one"));
     }
 
     #[tokio::test]
