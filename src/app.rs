@@ -156,6 +156,8 @@ pub struct App {
     pub event_rx: mpsc::UnboundedReceiver<crate::AppEvent>,
     /// Batches literal keystrokes to reduce tmux process spawns.
     pub key_batcher: KeyBatcher,
+    /// The last input sent to tmux. The next one waits for it.
+    tmux_input: Option<tokio::task::JoinHandle<()>>,
     pub keybindings: KeyBindings,
     /// Lines scrolled back from the bottom (0 = live view)
     pub scroll_offset: u16,
@@ -193,6 +195,7 @@ impl App {
             event_tx: None,
             event_rx: rx,
             key_batcher: KeyBatcher::new(),
+            tmux_input: None,
             keybindings,
             scroll_offset: 0,
             pane_area: Rect::default(),
@@ -366,8 +369,8 @@ impl App {
                     .map(|s| s.tmux_pane_id.0.clone());
                 if let Some(pane) = pane {
                     let text = text.replace("\r\n", "\n");
-                    tokio::spawn(async move {
-                        let _ = crate::tmux::commands::paste(&pane, &text).await;
+                    self.send_to_tmux(async move {
+                        crate::tmux::commands::paste(&pane, &text).await
                     });
                 }
             }
@@ -586,6 +589,9 @@ impl App {
         let session = self.session_manager.get(id).context("the session is gone")?;
         let pane = session.tmux_pane_id.0.clone();
         self.flush_key_batch();
+        if let Some(earlier) = self.tmux_input.take() {
+            let _ = earlier.await;
+        }
         self.scroll_offset = 0;
         crate::tmux::commands::paste_prompt(&pane, text).await
     }
@@ -818,8 +824,8 @@ impl App {
                     TmuxKey::Special(k) => {
                         // Flush pending literals before sending a special key
                         self.flush_key_batch();
-                        tokio::spawn(async move {
-                            let _ = crate::tmux::commands::send_special_key(&pane_str, &k).await;
+                        self.send_to_tmux(async move {
+                            crate::tmux::commands::send_special_key(&pane_str, &k).await
                         });
                     }
                     TmuxKey::Literal(s) if s.len() == 1 => {
@@ -827,19 +833,19 @@ impl App {
                         if let Some(stale) =
                             self.key_batcher.push_literal(&pane_str, &s)
                         {
-                            tokio::spawn(async move {
-                                let _ = crate::tmux::commands::send_keys_literal(
+                            self.send_to_tmux(async move {
+                                crate::tmux::commands::send_keys_literal(
                                     &stale.pane_id, &stale.text,
                                 )
-                                .await;
+                                .await
                             });
                         }
                     }
                     TmuxKey::Literal(s) => {
                         // Multi-char literal (e.g. "C-c") — flush batch, send individually
                         self.flush_key_batch();
-                        tokio::spawn(async move {
-                            let _ = crate::tmux::commands::send_keys_literal(&pane_str, &s).await;
+                        self.send_to_tmux(async move {
+                            crate::tmux::commands::send_keys_literal(&pane_str, &s).await
                         });
                     }
                     TmuxKey::Ignored => {}
@@ -851,10 +857,23 @@ impl App {
     /// Flush any pending batched keystrokes to tmux.
     pub fn flush_key_batch(&mut self) {
         if let Some(batch) = self.key_batcher.take() {
-            tokio::spawn(async move {
-                let _ = crate::tmux::commands::send_keys_literal(&batch.pane_id, &batch.text).await;
+            self.send_to_tmux(async move {
+                crate::tmux::commands::send_keys_literal(&batch.pane_id, &batch.text).await
             });
         }
+    }
+
+    /// Run a tmux command after the ones before it, so input stays in order.
+    fn send_to_tmux(&mut self, send: impl std::future::Future<Output = anyhow::Result<()>> + Send + 'static) {
+        let earlier = self.tmux_input.take();
+        self.tmux_input = Some(tokio::spawn(async move {
+            if let Some(earlier) = earlier {
+                let _ = earlier.await;
+            }
+            if let Err(e) = send.await {
+                tracing::warn!("input did not reach tmux: {e:#}");
+            }
+        }));
     }
 
     async fn handle_dialog_key(&mut self, key: KeyEvent) {
@@ -1319,6 +1338,23 @@ mod tests {
         assert!(app.active_session_id.is_none());
         assert_eq!(app.focus, Focus::Sidebar);
         assert!(!app.should_quit);
+    }
+
+    #[tokio::test]
+    async fn tmux_input_stays_in_order() {
+        let mut app = make_app();
+        let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+        // The first takes longest, and a failure does not stop the rest.
+        for (text, delay) in [("typed", 30), ("pasted", 5), ("Enter", 0)] {
+            let sent = sent.clone();
+            app.send_to_tmux(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                sent.lock().unwrap().push(text);
+                anyhow::bail!("tmux is gone")
+            });
+        }
+        app.tmux_input.take().unwrap().await.unwrap();
+        assert_eq!(*sent.lock().unwrap(), ["typed", "pasted", "Enter"]);
     }
 
     #[tokio::test]

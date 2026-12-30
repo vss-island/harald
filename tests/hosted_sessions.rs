@@ -49,6 +49,8 @@ impl Herald {
         let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_herald"));
         cmd.cwd(dir);
         cmd.env("HOME", home);
+        // Neither the usual one nor the one Herald uses for its own files.
+        cmd.umask(Some(0o027));
         cmd.env("TERM", "xterm-256color");
         cmd.env("HERALD_BACKEND", "native");
         cmd.env("HERALD_STATE_DIR", home.join("s"));
@@ -333,12 +335,9 @@ const NAMED_CLAUDE: &str = "#!/bin/sh\necho $$ > \"$HOME/pid\"\necho ready\nwhil
 fn files_the_program_creates_have_normal_permissions() {
     let home = home();
     replace_claude(home.path(), "#!/bin/sh\ntouch made\necho \"umask: $(umask)\"\nexec cat\n");
-    let expected = sh(home.path(), "umask");
     let mut herald = Herald::start(home.path());
     herald.new_session("demo", "do it");
-    herald.wait_for("umask: ");
-    herald.wait_for(&format!("umask: {expected}"));
-    assert_ne!(expected, "0077", "this test needs an ordinary umask");
+    herald.wait_for("umask: 0027");
 }
 
 #[test]

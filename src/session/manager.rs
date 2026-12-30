@@ -375,13 +375,13 @@ impl SessionManager {
     /// If its program cannot be stopped, the session and its worktree are kept.
     pub async fn kill(&mut self, session_id: &SessionId) -> Result<()> {
         if let Some(session) = self.sessions.get(session_id) {
-            let lost = self
+            let mut lost = self
                 .hosted
                 .get(session_id)
                 .is_some_and(|c| c.state() == client::LinkState::Lost);
             // Kill by pane ID (not nickname — nicknames aren't unique)
             match self.hosted.get(session_id) {
-                Some(client) => client.kill().await?,
+                Some(client) => lost |= !client.kill().await?,
                 None => {
                     let _ = commands::kill_pane(session.tmux_pane_id.as_str()).await;
                 }

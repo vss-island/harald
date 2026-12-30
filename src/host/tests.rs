@@ -38,7 +38,7 @@ fn host(dir: &Path, script: &str) -> HostPaths {
     let (spec, paths) = spec(dir, "sh", &["-c", script]);
     let served = paths.clone();
     std::thread::spawn(move || server::serve(&spec, &served).unwrap());
-    wait_until("the socket", || paths.socket.exists());
+    wait_until("the socket", || UnixStream::connect(&paths.socket).is_ok());
     paths
 }
 
@@ -172,12 +172,48 @@ async fn kill_forces_a_program_that_ignores_signals() {
 }
 
 #[tokio::test]
+async fn kill_stops_what_an_ended_program_left_running() {
+    let dir = tempfile::tempdir().unwrap();
+    // Ignores the polite signals, like something started with nohup.
+    let script = "trap '' HUP TERM; sleep 60 & echo pid $!.; exit 3";
+    let client = connect(&host(dir.path(), script), (40, 10));
+    wait_until("exit", || client.state() == LinkState::Exited(3));
+    let shown = text(&client);
+    let pid: i32 = shown.split("pid ").nth(1).unwrap().split('.').next().unwrap().parse().unwrap();
+    // SAFETY: signal 0 only checks whether the process exists.
+    let alive = || unsafe { libc::kill(pid, 0) } == 0;
+    assert!(alive());
+    assert!(client.kill().await.unwrap());
+    wait_until("the process to go", || !alive());
+}
+
+#[tokio::test]
+async fn kill_lets_what_the_program_started_clean_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = "(trap 'sleep 1; touch cleaned; exit' TERM; trap '' HUP; echo ready
+                   while :; do sleep 0.05; done) & exec cat";
+    let client = connect(&host(dir.path(), script), (40, 10));
+    wait_for_text(&client, "ready");
+    client.kill().await.unwrap();
+    assert!(dir.path().join("cleaned").exists());
+}
+
+#[tokio::test]
+async fn kill_tells_when_the_host_was_already_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = host(dir.path(), "cat");
+    let client = connect(&paths, (40, 10));
+    std::fs::remove_file(&paths.socket).unwrap();
+    assert!(!client.kill().await.unwrap());
+}
+
+#[tokio::test]
 async fn missing_program_is_reported_on_the_screen() {
     let dir = tempfile::tempdir().unwrap();
     let (spec, paths) = spec(dir.path(), "/nonexistent/claude", &[]);
     let served = paths.clone();
     std::thread::spawn(move || server::serve(&spec, &served).unwrap());
-    wait_until("the socket", || paths.socket.exists());
+    wait_until("the socket", || UnixStream::connect(&paths.socket).is_ok());
     let client = connect(&paths, (40, 10));
     wait_until("exit", || client.state() == LinkState::Exited(127));
     assert!(text(&client).contains("Could not start"));

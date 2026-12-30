@@ -163,6 +163,10 @@ impl Screen {
                 if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
                     continue;
                 }
+                // Half of it would cover what is next to the area.
+                if cell.flags.contains(Flags::WIDE_CHAR) && x + 1 >= area.width {
+                    continue;
+                }
                 match cell.zerowidth() {
                     Some(extra) => {
                         let mut symbol = String::from(cell.c);
@@ -673,6 +677,17 @@ mod tests {
 
     fn text(screen: &mut Screen) -> String {
         crate::tui::test_helpers::buffer_to_string(&draw(screen))
+    }
+
+    #[test]
+    fn wide_characters_stay_inside_the_area() {
+        let mut screen = Screen::new(20, 1);
+        screen.feed("abc漢".as_bytes());
+        let mut buf = Buffer::empty(Rect::new(0, 0, 6, 1));
+        screen.render(Rect::new(0, 0, 4, 1), &mut buf);
+        assert_eq!(buf[(3, 0)].symbol(), " ");
+        screen.render(Rect::new(0, 0, 5, 1), &mut buf);
+        assert_eq!(buf[(3, 0)].symbol(), "漢");
     }
 
     /// Feed `before`, copy the screen through a snapshot, feed `after` to
