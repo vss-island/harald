@@ -190,7 +190,7 @@ return_to_sidebar = "ctrl+b"</code></pre></div>
   </tbody>
 </table>
 <p>Write a key as a single character or one of <code>enter</code>, <code>esc</code>, <code>tab</code>, <code>space</code>, <code>backspace</code>, <code>delete</code>, <code>up</code>, <code>down</code>, <code>left</code>, <code>right</code>, <code>home</code>, <code>end</code>, <code>pageup</code> and <code>pagedown</code>. Add <code>ctrl+</code>, <code>shift+</code> or <code>alt+</code> in front. Single characters are case-sensitive.</p>
-<p>If the file has a mistake, Herald uses the defaults and writes a warning to its log.</p>
+<p>If Herald cannot read the file as TOML, it uses the default for every key. If only one key name is wrong, just that action keeps its default. Both leave a warning in the log.</p>
 </section>
 
 <section id="files">
@@ -201,7 +201,7 @@ return_to_sidebar = "ctrl+b"</code></pre></div>
     <tr><td>Claude Code hooks</td><td><code>.claude/settings.local.json</code> in the session's folder. Your own settings and hooks in it are kept, and Herald's are removed when you end the session with <kbd>x</kbd>.</td></tr>
     <tr><td>Worktrees</td><td>macOS: <code>~/Library/Application Support/herald/worktrees/</code><br>Linux: <code>~/.local/share/herald/worktrees/</code></td></tr>
     <tr><td>Logs</td><td>The <code>herald/logs/</code> folder beside the worktrees. They include each session's nickname, folder and first prompt.</td></tr>
-    <tr><td>Sockets and saved events</td><td>macOS: <code>$TMPDIR/herald-&lt;uid&gt;/</code><br>Linux: <code>$XDG_RUNTIME_DIR/herald/</code><br>Only your user can read this folder.</td></tr>
+    <tr><td>Sockets and saved events</td><td>macOS: <code>$TMPDIR/herald-&lt;uid&gt;/</code><br>Linux: <code>$XDG_RUNTIME_DIR/herald/</code>, or <code>/tmp/herald-&lt;uid&gt;/</code> if that variable is not set<br>Only your user can read this folder.</td></tr>
   </tbody>
 </table>
 </section>
