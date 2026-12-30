@@ -103,7 +103,8 @@ impl HostPaths {
 /// `$TMPDIR` and a long-running session would become unreachable.
 pub fn state_dir() -> Result<PathBuf> {
     if let Some(dir) = std::env::var_os("HERALD_STATE_DIR").filter(|d| !d.is_empty()) {
-        return Ok(PathBuf::from(dir));
+        // The host runs in another directory, so it needs the full path.
+        return std::path::absolute(dir).context("reading HERALD_STATE_DIR");
     }
     Ok(dirs::home_dir()
         .context("no home directory for Herald's session files")?

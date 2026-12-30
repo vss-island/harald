@@ -21,6 +21,8 @@ const CLIENT_BACKLOG: usize = 256;
 const READ_CHUNK: usize = 16 * 1024;
 /// How long the program gets to exit by itself when the session is killed.
 const EXIT_GRACE: Duration = Duration::from_secs(3);
+/// How long programs it started get after that.
+const LEFTOVER_GRACE: Duration = Duration::from_millis(100);
 
 struct Core {
     screen: Screen,
@@ -190,12 +192,35 @@ fn forward_output(host: &Host, mut reader: Box<dyn Read + Send>) {
     }
 }
 
+/// Wait for a process to end, but leave it for `stop_program` to collect.
+///
+/// Until then its id, which is also that of its process group, is not reused.
+/// So programs it left behind can still be stopped safely.
+fn exit_code(pid: u32) -> i32 {
+    loop {
+        // SAFETY: `info` is plain data that `waitid` fills in.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let options = libc::WEXITED | libc::WNOWAIT;
+        if unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, options) } == 0 {
+            // SAFETY: the status is set for a process that ended.
+            let status = unsafe { info.si_status() };
+            return if info.si_code == libc::CLD_EXITED { status } else { 1 };
+        }
+        if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+            return -1;
+        }
+    }
+}
+
 fn wait_for_exit(
     host: &Host,
     mut child: Box<dyn Child + Send + Sync>,
     output: std::thread::JoinHandle<()>,
 ) {
-    let code = child.wait().map(|s| s.exit_code() as i32).unwrap_or(-1);
+    let code = match child.process_id() {
+        Some(pid) => exit_code(pid),
+        None => child.wait().map(|s| s.exit_code() as i32).unwrap_or(-1),
+    };
     // Let the last output through first. A leftover background process can
     // hold the terminal open, so do not wait for it forever.
     let deadline = Instant::now() + Duration::from_millis(500);
@@ -225,7 +250,9 @@ fn handle_client(host: &Arc<Host>, mut stream: UnixStream) -> Result<()> {
         let (cols, rows) = core.screen.size();
         let data = core.screen.snapshot();
         tx.send(Event::Hello { version: VERSION }.encode())?;
-        tx.send(Event::Snapshot { cols, rows, data }.encode())?;
+        for frame in Event::snapshot_frames(cols, rows, data) {
+            tx.send(frame)?;
+        }
         if let Some(code) = core.exited {
             tx.send(Event::Exited { code }.encode())?;
         }
@@ -257,22 +284,23 @@ fn handle_client(host: &Arc<Host>, mut stream: UnixStream) -> Result<()> {
     }
 }
 
-/// End the program: ask first, then force it.
+/// End the program and what it left running: ask first, then force it.
 fn stop_program(host: &Host) {
     let exited = || host.core.lock().unwrap().exited.is_some();
     let Some(pid) = host.pid else { return };
-    let signal = |sig| {
-        if !exited() {
-            // SAFETY: plain signal call. The program leads its own process
-            // group, and it has not been reported as exited.
-            unsafe { libc::killpg(pid as libc::pid_t, sig) };
-        }
-    };
+    let pid = pid as libc::pid_t;
+    // SAFETY: plain signal call. The program leads its own process group, and
+    // the group's id stays reserved until the program is collected below.
+    let signal = |sig| unsafe { libc::killpg(pid, sig) };
     signal(libc::SIGHUP);
     signal(libc::SIGTERM);
     let deadline = Instant::now() + EXIT_GRACE;
     while !exited() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
+    // The others got the same signals. Give them a moment too.
+    std::thread::sleep(LEFTOVER_GRACE);
     signal(libc::SIGKILL);
+    // SAFETY: a null status is allowed.
+    unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
 }

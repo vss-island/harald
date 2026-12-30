@@ -11,6 +11,7 @@ pub const VERSION: u16 = 1;
 
 /// Upper bound on a frame, so a corrupt length cannot exhaust memory.
 const MAX_FRAME: usize = 64 * 1024 * 1024;
+const SNAPSHOT_PART: usize = MAX_FRAME / 2;
 
 /// Client to host.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,6 +107,15 @@ impl Request {
 }
 
 impl Event {
+    /// A snapshot in frames that stay below the size limit. The receiver draws
+    /// the rest of a large one like output.
+    pub fn snapshot_frames(cols: u16, rows: u16, mut data: Vec<u8>) -> Vec<Vec<u8>> {
+        let rest = data.split_off(data.len().min(SNAPSHOT_PART));
+        let mut frames = vec![Event::Snapshot { cols, rows, data }.encode()];
+        frames.extend(rest.chunks(SNAPSHOT_PART).map(|part| frame(3, &[part])));
+        frames
+    }
+
     pub fn encode(&self) -> Vec<u8> {
         match self {
             Event::Hello { version } => frame(1, &[&version.to_be_bytes()]),
@@ -139,6 +149,23 @@ impl Event {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_snapshots_are_split() {
+        let data: Vec<u8> = (0..MAX_FRAME + 10).map(|i| (i % 251) as u8).collect();
+        let frames = Event::snapshot_frames(80, 24, data.clone()).concat();
+        let mut reader = frames.as_slice();
+        let mut received = match Event::read(&mut reader).unwrap() {
+            Event::Snapshot { cols: 80, rows: 24, data } => data,
+            other => panic!("{other:?}"),
+        };
+        while !reader.is_empty() {
+            let Event::Output(part) = Event::read(&mut reader).unwrap() else { panic!() };
+            received.extend(part);
+        }
+        assert!(received == data);
+        assert_eq!(Event::snapshot_frames(80, 24, Vec::new()).len(), 1);
+    }
 
     #[test]
     fn requests_round_trip() {

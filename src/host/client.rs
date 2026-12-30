@@ -3,7 +3,7 @@
 use std::io::ErrorKind;
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -54,8 +54,15 @@ pub struct HostClient {
 pub fn launch(spec: &HostSpec, paths: &HostPaths, notify: Notify) -> Result<HostClient> {
     let exe = std::env::current_exe().context("finding the herald binary")?;
     spec.save(&paths.spec)?;
-    let started = start_host(&exe, paths).and_then(|()| {
-        HostClient::connect(paths, (spec.cols, spec.rows), notify)
+    let started = start_host(&exe, paths).and_then(|mut child| {
+        let client = HostClient::connect(paths, (spec.cols, spec.rows), notify);
+        if client.is_err() {
+            // Nobody would find it again. Its program ends with the terminal.
+            let _ = child.kill();
+        }
+        // Reap the host if it ends while this Herald is still running.
+        std::thread::spawn(move || child.wait());
+        client
     });
     if started.is_err() {
         paths.remove();
@@ -63,7 +70,7 @@ pub fn launch(spec: &HostSpec, paths: &HostPaths, notify: Notify) -> Result<Host
     started
 }
 
-fn start_host(exe: &std::path::Path, paths: &HostPaths) -> Result<()> {
+fn start_host(exe: &std::path::Path, paths: &HostPaths) -> Result<Child> {
     let log = std::fs::File::create(&paths.log).context("creating session log")?;
     let mut command = Command::new(exe);
     let mut child = crate::with_user_umask(&mut command)
@@ -88,9 +95,7 @@ fn start_host(exe: &std::path::Path, paths: &HostPaths) -> Result<()> {
         }
         std::thread::sleep(Duration::from_millis(5));
     }
-    // Reap the host if it ends while this Herald is still running.
-    std::thread::spawn(move || child.wait());
-    Ok(())
+    Ok(child)
 }
 
 /// Whether a failed connection means that no host is listening any more.
@@ -185,8 +190,9 @@ impl HostClient {
 
     /// End the program and its host, and wait until both are gone.
     ///
-    /// After an error the session may still be running, and stays usable.
-    pub async fn kill(&self) -> Result<()> {
+    /// Returns whether the host was still there. After an error the session may
+    /// still be running, and stays usable.
+    pub async fn kill(&self) -> Result<bool> {
         // Uses its own connection, because the usual one may be broken.
         let deadline = Instant::now() + KILL_TIMEOUT;
         let connection = match open(&self.shared) {
@@ -205,7 +211,7 @@ impl HostClient {
         }
         self.shared.closing.store(true, Ordering::Release);
         self.shared.paths.remove();
-        Ok(())
+        Ok(connection.is_some())
     }
 }
 
@@ -260,13 +266,19 @@ impl Shared {
 
     fn reopen(&self) -> Option<UnixStream> {
         for _ in 0..20 {
+            // Held while connecting, so that a new size goes either with the
+            // greeting or over the new connection, and never over the old one.
+            let mut current = self.stream.lock().unwrap();
             match open(self) {
                 Ok(stream) => {
-                    *self.stream.lock().unwrap() = stream.try_clone().ok();
+                    *current = stream.try_clone().ok();
                     return Some(stream);
                 }
                 Err(e) if host_is_gone(&e) => return None,
-                Err(_) => std::thread::sleep(Duration::from_millis(50)),
+                Err(_) => {
+                    drop(current);
+                    std::thread::sleep(Duration::from_millis(50));
+                }
             }
         }
         None

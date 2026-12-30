@@ -172,6 +172,31 @@ async fn kill_forces_a_program_that_ignores_signals() {
 }
 
 #[tokio::test]
+async fn kill_stops_what_an_ended_program_left_running() {
+    let dir = tempfile::tempdir().unwrap();
+    // Ignores the polite signals, like something started with nohup.
+    let script = "(trap '' HUP TERM; exec sleep 60) & echo pid $!.; exit 3";
+    let client = connect(&host(dir.path(), script), (40, 10));
+    wait_until("exit", || client.state() == LinkState::Exited(3));
+    let shown = text(&client);
+    let pid: i32 = shown.split("pid ").nth(1).unwrap().split('.').next().unwrap().parse().unwrap();
+    // SAFETY: signal 0 only checks whether the process exists.
+    let alive = || unsafe { libc::kill(pid, 0) } == 0;
+    assert!(alive());
+    assert!(client.kill().await.unwrap());
+    wait_until("the process to go", || !alive());
+}
+
+#[tokio::test]
+async fn kill_tells_when_the_host_was_already_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = host(dir.path(), "cat");
+    let client = connect(&paths, (40, 10));
+    std::fs::remove_file(&paths.socket).unwrap();
+    assert!(!client.kill().await.unwrap());
+}
+
+#[tokio::test]
 async fn missing_program_is_reported_on_the_screen() {
     let dir = tempfile::tempdir().unwrap();
     let (spec, paths) = spec(dir.path(), "/nonexistent/claude", &[]);
