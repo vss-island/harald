@@ -77,7 +77,7 @@ Sessions work like browser tabs, with the keys a browser uses where possible. Te
 
 | Key | Action |
 |-----|--------|
-| `Ctrl+t` / `n` | New session in the current project |
+| `Ctrl+t` / `n` / `Ctrl+\` | New session in the current project |
 | `Ctrl+n` / `N` | New session in another project, in a new worktree, or with a name of your choice |
 | `j` / `↓` | Select next session |
 | `k` / `↑` | Select previous session |

@@ -211,7 +211,7 @@ impl Default for SidebarKeys {
     fn default() -> Self {
         Self {
             quit: vec![ctrl('q'), KeyEvent::from(KeyCode::Char('q'))],
-            new_session: vec![ctrl('t'), KeyEvent::from(KeyCode::Char('n'))],
+            new_session: vec![ctrl('t'), KeyEvent::from(KeyCode::Char('n')), ctrl('\\')],
             new_session_in: vec![ctrl('n'), KeyEvent::from(KeyCode::Char('N'))],
             move_down: vec![
                 KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),

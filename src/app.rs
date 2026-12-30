@@ -488,7 +488,7 @@ impl App {
         let Some(action) = resolve_sidebar_action(&key, &self.keybindings.sidebar) else {
             // Nothing is typed here, so the number is enough.
             let key = match key.code {
-                KeyCode::Char('1'..='9') => KeyEvent::new(key.code, KeyModifiers::ALT),
+                KeyCode::Char('1'..='9') if key.modifiers.is_empty() => KeyEvent::new(key.code, KeyModifiers::ALT),
                 _ => key,
             };
             self.switch_session(&key);
@@ -1906,6 +1906,13 @@ mod tests {
             add_fake_session(&mut app, id);
         }
         let ids = app.session_ids();
+        // Terminals send Ctrl+] as Ctrl+5, and so on, which are not numbers.
+        for c in '1'..='9' {
+            app.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)).await;
+            assert_eq!((app.focus, &app.active_session_id), (Focus::Sidebar, &None));
+            // Ctrl+4 is Ctrl+\, which starts a session, as it does inside Claude.
+            assert_eq!(app.pending_launch.take().is_some(), c == '4');
+        }
         // From the sidebar, a number is enough.
         app.handle_key(KeyEvent::from(KeyCode::Char('2'))).await;
         assert_eq!((app.focus, app.active_session_id.as_ref()), (Focus::MainArea, Some(&ids[1])));
