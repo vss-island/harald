@@ -71,7 +71,7 @@ Once Herald is running:
 | `Tab` | Switch to main area |
 | `v` | View the selected session's changes |
 | `d` | Dismiss attention alert for selected session |
-| `x` / `Delete` | Kill selected session |
+| `x` / `Delete` | Kill selected session. If it has a worktree of its own, Herald asks before deleting that and its branch |
 | `q` / `Ctrl+c` | Quit Herald (sessions keep running) |
 
 The sidebar groups sessions by project. The current project is that of the selected session. When Herald starts, it is the folder you started it in, or the last project you used if that folder is not in a git repository. `n` also uses a new worktree if the last session in that project did.

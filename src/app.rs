@@ -185,6 +185,8 @@ pub struct App {
     pub captured_content: Option<String>,
     /// Session ID pending kill (processed async in the event loop)
     pub pending_kill: Option<SessionId>,
+    /// A session to kill once the user agrees to lose its worktree.
+    confirming_kill: Option<SessionId>,
     /// When the user last typed after a session failed to start. What they type
     /// is meant for that session, so it must not work as commands here.
     typing_ahead: Option<Instant>,
@@ -240,6 +242,7 @@ impl App {
             runtime_dir,
             captured_content: None,
             pending_kill: None,
+            confirming_kill: None,
             error: None,
             event_tx: None,
             event_rx: rx,
@@ -402,6 +405,9 @@ impl App {
             return;
         }
         self.last_keypress = Instant::now();
+        if self.confirming_kill.take().is_some() {
+            return;
+        }
         match self.focus {
             Focus::Sidebar => {}
             Focus::Diff => {
@@ -457,6 +463,13 @@ impl App {
         }
         self.error = None;
         self.last_keypress = Instant::now();
+        if let Some(id) = self.confirming_kill.take() {
+            // Any other key only answers the question.
+            if key.code == KeyCode::Char('y') {
+                self.pending_kill = Some(id);
+            }
+            return;
+        }
 
         match self.focus {
             Focus::MainArea => self.handle_main_area_key(key).await,
@@ -516,7 +529,11 @@ impl App {
             }
             SidebarAction::KillSession => {
                 if let Some(id) = self.session_ids().get(self.sidebar_index).cloned() {
-                    self.pending_kill = Some(id);
+                    if self.session_manager.kill_deletes_worktree(&id) {
+                        self.confirming_kill = Some(id);
+                    } else {
+                        self.pending_kill = Some(id);
+                    }
                 }
             }
             SidebarAction::ViewDiff => self.open_diff(),
@@ -952,11 +969,11 @@ impl App {
         let at = Position::new(mouse.column, mouse.row);
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
-                let error = self.error.take().is_some();
+                let error = self.error.take().is_some() | self.confirming_kill.take().is_some();
                 self.last_keypress = Instant::now();
                 let status =
                     layout::split_content_status(layout::split_main_sidebar(self.screen_area).0).1;
-                // An error covers the hints. Clicking it only dismisses it.
+                // An error or question covers the hints. Clicking it only dismisses it.
                 if !(error && status.contains(at)) {
                     self.click(at, mouse).await;
                 }
@@ -1400,6 +1417,10 @@ impl App {
         if matches!(self.focus, Focus::MainArea | Focus::Diff) {
             return;
         }
+        // The answer to an open question must not be meant for another session.
+        if self.confirming_kill.is_some() {
+            return;
+        }
         // Only auto-switch if user is idle
         if !self.is_idle() {
             return;
@@ -1593,7 +1614,12 @@ impl App {
         let hints: Vec<String> = self.hints().into_iter().map(|(text, _)| text).collect();
         let count = self.session_manager.session_count();
         let bar = StatusBar::new(focus_label, count, attention_count, &hints);
-        f(bar.error(self.error.as_deref()))
+        let question = self
+            .confirming_kill
+            .as_ref()
+            .and_then(|id| self.session_manager.get(id))
+            .map(|s| format!("y: kill and delete worktree and branch of {}, other keys: keep", s.nickname));
+        f(bar.error(question.as_deref().or(self.error.as_deref())))
     }
 }
 
@@ -1789,6 +1815,55 @@ mod tests {
         app.typing_ahead = Instant::now().checked_sub(TYPING_PAUSE);
         app.handle_key(KeyEvent::from(KeyCode::Char('x'))).await;
         assert!(app.pending_kill.is_some());
+    }
+
+    #[tokio::test]
+    async fn killing_asks_before_deleting_a_worktree() {
+        let mut app = make_app();
+        add_fake_session(&mut app, "s1");
+        app.set_terminal_size(Rect::new(0, 0, 140, 24));
+        let press = |c| KeyEvent::from(KeyCode::Char(c));
+        let session = app.session_manager.get_mut(&sid("s1")).unwrap();
+        session.worktree_path = Some("/worktree".into());
+        session.repo_path = Some("/repo".into());
+
+        app.handle_key(press('x')).await;
+        assert!(app.pending_kill.is_none() && app.confirming_kill.is_some());
+        // Another key keeps the session, and does nothing else.
+        app.handle_key(press('q')).await;
+        assert!(app.pending_kill.is_none() && app.confirming_kill.is_none() && !app.should_quit);
+        app.handle_key(press('y')).await;
+        assert!(app.pending_kill.is_none());
+
+        for column in 0..98 {
+            app.handle_key(press('x')).await;
+            app.handle_mouse(click(column, 23)).await;
+            assert!(app.confirming_kill.is_none() && app.pending_launch.is_none());
+        }
+        app.handle_key(press('x')).await;
+        app.handle_paste("y");
+        assert!(app.confirming_kill.is_none() && app.pending_kill.is_none());
+
+        app.handle_key(press('x')).await;
+        app.handle_key(press('y')).await;
+        assert_eq!(app.pending_kill, Some(sid("s1")));
+    }
+
+    #[tokio::test]
+    async fn no_other_session_comes_up_while_asking_about_a_kill() {
+        let mut app = make_app();
+        for id in ["s1", "s2"] {
+            add_fake_session(&mut app, id);
+        }
+        app.confirming_kill = Some(sid("s1"));
+        app.last_keypress = Instant::now().checked_sub(Duration::from_secs(4)).unwrap();
+        app.handle_hook_event(make_hook("s2", HookEventName::PermissionRequest));
+        assert_eq!(app.focus, Focus::Sidebar);
+
+        // It does once the question is answered.
+        app.confirming_kill = None;
+        app.drain_all_buffers().await;
+        assert_eq!((app.focus, app.active_session_id), (Focus::MainArea, Some(sid("s2"))));
     }
 
     #[tokio::test]
