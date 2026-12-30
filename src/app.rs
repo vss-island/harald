@@ -96,6 +96,8 @@ pub struct App {
     pub captured_content: Option<String>,
     /// Session ID pending kill (processed async in the event loop)
     pub pending_kill: Option<SessionId>,
+    /// Shown in the status bar until the next key press.
+    error: Option<String>,
     /// Channel for sending events into the main loop (used to spawn hook listeners)
     pub event_tx: Option<mpsc::UnboundedSender<crate::AppEvent>>,
     /// Receiver end — moved into the run_loop
@@ -131,6 +133,7 @@ impl App {
             runtime_dir,
             captured_content: None,
             pending_kill: None,
+            error: None,
             event_tx: None,
             event_rx: rx,
             key_batcher: KeyBatcher::new(),
@@ -145,9 +148,12 @@ impl App {
     pub fn handle_hook_event(&mut self, event: HookEvent) {
         let session_id = event.session_id.clone();
 
-        // Ignore events from sessions we don't manage (stale buffer events)
-        if self.session_manager.get(&session_id).is_none() {
-            return;
+        // Ignore events from sessions we don't manage (stale buffer events),
+        // and late ones from sessions that have ended
+        match self.session_manager.get(&session_id) {
+            None => return,
+            Some(s) if matches!(s.status, SessionStatus::Stopped) => return,
+            Some(_) => {}
         }
 
         tracing::info!(
@@ -200,6 +206,8 @@ impl App {
             .is_some_and(|client| client.state() != LinkState::Running);
         let mut status_changed = false;
         if ended {
+            // Nobody can answer it any more.
+            status_changed = self.attention_queue.remove(id);
             if let Some(session) = self.session_manager.get_mut(id) {
                 if !matches!(session.status, SessionStatus::Stopped) {
                     if let Some(status) =
@@ -279,6 +287,7 @@ impl App {
     /// When sidebar is focused, keys control herald (n/x/q/j/k/Enter/etc).
     /// Ctrl-C only quits herald from the sidebar — in the main area it goes to Claude.
     pub async fn handle_key(&mut self, key: KeyEvent) {
+        self.error = None;
         self.last_keypress = Instant::now();
 
         match self.focus {
@@ -500,7 +509,14 @@ impl App {
                 {
                     let nickname = self.dialog.nickname.text.clone();
                     let prompt = self.dialog.prompt.text.clone();
-                    let working_dir = PathBuf::from(&self.dialog.working_dir.text);
+                    let working_dir = match resolve_dir(&self.dialog.working_dir.text) {
+                        Ok(dir) => dir,
+                        Err(e) => {
+                            self.error = Some(e.to_string());
+                            self.dialog.active_field = crate::tui::dialogs::DialogField::WorkingDir;
+                            return;
+                        }
+                    };
                     let provider_id = self.session_manager
                         .provider_id_at(self.dialog.provider_index)
                         .unwrap_or_else(|| "claude-code".to_string());
@@ -530,7 +546,8 @@ impl App {
                             self.focus = Focus::MainArea;
                         }
                         Err(e) => {
-                            tracing::error!("failed to launch session: {}", e);
+                            tracing::error!("failed to launch session: {:#}", e);
+                            self.error = Some(format!("Not launched: {e:#}"));
                         }
                     }
                 } else {
@@ -577,6 +594,7 @@ impl App {
         };
         tracing::info!(session_id = %id, "killing session");
         // Transition state before killing tmux pane
+        let old_status = self.session_manager.get(&id).map(|s| s.status.clone());
         if let Some(session) = self.session_manager.get_mut(&id) {
             if let Some(new_status) = state_machine::transition(
                 &session.status,
@@ -586,10 +604,14 @@ impl App {
             }
         }
         if let Err(e) = self.session_manager.kill(&id).await {
-            tracing::error!(session_id = %id, "failed to kill session: {}", e);
+            tracing::error!(session_id = %id, "failed to kill session: {:#}", e);
+            self.error = Some(format!("Not killed: {e:#}"));
+            if let (Some(session), Some(status)) = (self.session_manager.get_mut(&id), old_status) {
+                session.status = status;
+            }
+            return;
         }
-        self.attention_queue.dismiss_error(&id);
-        self.attention_queue.dismiss_completion(&id);
+        self.attention_queue.remove(&id);
 
         // Fix active session and sidebar index
         if self.active_session_id.as_ref() == Some(&id) {
@@ -696,6 +718,14 @@ impl App {
     }
 
     /// Get sorted session IDs (stable ordering for sidebar).
+    /// Point the sidebar at the session that is on screen.
+    pub fn select_active_session(&mut self) {
+        let ids = self.session_ids();
+        if let Some(index) = ids.iter().position(|id| self.active_session_id.as_ref() == Some(id)) {
+            self.sidebar_index = index;
+        }
+    }
+
     fn session_ids(&self) -> Vec<SessionId> {
         let mut ids: Vec<SessionId> = self
             .session_manager
@@ -735,11 +765,11 @@ impl App {
                     if s.prompt.is_empty() {
                         format!("{} — {} — {}", s.nickname, dir, age)
                     } else {
-                        let prompt = if s.prompt.len() > 40 {
-                            format!("{}…", &s.prompt[..39])
-                        } else {
-                            s.prompt.clone()
-                        };
+                        let mut prompt: String = s.prompt.chars().take(40).collect();
+                        if s.prompt.chars().nth(40).is_some() {
+                            prompt.pop();
+                            prompt.push('…');
+                        }
                         format!("{} — {} — {} — \"{}\"", s.nickname, dir, age, prompt)
                     }
                 })
@@ -779,9 +809,25 @@ impl App {
         );
         let status_bar = crate::tui::status_bar::StatusBar::new(
             focus_label, self.session_manager.session_count(), attention_count, &hints,
-        );
+        )
+        .error(self.error.as_deref());
         Widget::render(status_bar, status_area, buf);
     }
+}
+
+/// Turn what the user typed into the full path of an existing directory.
+fn resolve_dir(text: &str) -> anyhow::Result<PathBuf> {
+    let text = text.trim();
+    let dir = match (text.strip_prefix('~'), dirs::home_dir()) {
+        (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with('/') => {
+            home.join(rest.trim_start_matches('/'))
+        }
+        _ => PathBuf::from(text),
+    };
+    if text.is_empty() || !dir.is_dir() {
+        anyhow::bail!("Not a directory: {text:?}");
+    }
+    Ok(std::path::absolute(dir)?)
 }
 
 /// The part of the terminal that shows the active session, with its border.
@@ -1151,5 +1197,42 @@ mod tests {
         app.scroll_offset = 10;
         app.handle_key(KeyEvent::from(KeyCode::PageDown)).await;
         assert_eq!(app.scroll_offset, 5);
+    }
+
+    #[test]
+    fn resolve_dir_needs_an_existing_directory() {
+        let here = std::env::current_dir().unwrap();
+        assert_eq!(resolve_dir(".").unwrap(), here);
+        assert_eq!(resolve_dir("src").unwrap(), here.join("src"));
+        assert_eq!(resolve_dir(" /tmp ").unwrap(), PathBuf::from("/tmp"));
+        assert_eq!(resolve_dir("~").unwrap(), dirs::home_dir().unwrap());
+        for bad in ["", "~/no such directory", "missing", "Cargo.toml", "~nobody"] {
+            assert!(resolve_dir(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn long_prompts_are_cut_between_characters() {
+        let mut app = make_app();
+        add_fake_session(&mut app, "s1");
+        app.active_session_id = Some(sid("s1"));
+        let prompt = "é".repeat(39) + "——";
+        app.session_manager.get_mut(&sid("s1")).unwrap().prompt = prompt;
+        app.render(Rect::new(0, 0, 200, 24), &mut Buffer::empty(Rect::new(0, 0, 200, 24)));
+        app.session_manager.get_mut(&sid("s1")).unwrap().prompt = "é".repeat(40);
+        let area = Rect::new(0, 0, 200, 24);
+        let mut buf = Buffer::empty(area);
+        app.render(area, &mut buf);
+        let text = crate::tui::test_helpers::buffer_to_string(&buf);
+        assert!(text.contains(&format!("\"{}\"", "é".repeat(40))), "{text}");
+    }
+
+    #[test]
+    fn late_events_from_a_stopped_session_are_ignored() {
+        let mut app = make_app();
+        add_fake_session(&mut app, "s1");
+        app.session_manager.get_mut(&sid("s1")).unwrap().status = SessionStatus::Stopped;
+        app.handle_hook_event(make_hook("s1", HookEventName::PermissionRequest));
+        assert!(app.attention_queue.is_empty());
     }
 }

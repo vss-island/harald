@@ -46,6 +46,35 @@ fn current_uid() -> u32 {
     unsafe { libc::getuid() }
 }
 
+/// The umask Herald was started with.
+static USER_UMASK: std::sync::OnceLock<libc::mode_t> = std::sync::OnceLock::new();
+
+/// Make files this process creates readable only by the user.
+pub(crate) fn keep_files_private() {
+    // SAFETY: `umask` only affects this process and cannot fail.
+    let previous = unsafe { libc::umask(0o077) };
+    let _ = USER_UMASK.set(previous);
+}
+
+/// Give a program that creates the user's own files their normal umask.
+pub(crate) fn with_user_umask(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    use std::os::unix::process::CommandExt;
+    if let Some(&mask) = USER_UMASK.get() {
+        // SAFETY: `umask` is safe to call between fork and exec.
+        unsafe {
+            cmd.pre_exec(move || {
+                libc::umask(mask);
+                Ok(())
+            });
+        }
+    }
+    cmd
+}
+
+pub(crate) fn user_umask() -> Option<libc::mode_t> {
+    USER_UMASK.get().copied()
+}
+
 /// Determine the runtime directory for sockets and buffers.
 fn runtime_dir() -> PathBuf {
     if let Ok(xdg) = std::env::var("XDG_RUNTIME_DIR") {
@@ -94,10 +123,7 @@ pub(crate) fn ensure_runtime_dir(dir: &Path) -> Result<()> {
         }
     }
 
-    #[cfg(unix)]
-    unsafe {
-        libc::umask(0o077);
-    }
+    keep_files_private();
 
     Ok(())
 }
@@ -235,6 +261,17 @@ async fn run_tui() -> Result<()> {
 
     eprintln!("herald: log file at {}", log_path.display());
 
+    // A panic would otherwise leave the terminal unusable and hide its message.
+    // Panics on other threads do not end Herald, so they leave the screen alone.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        tracing::error!("{info}");
+        if std::thread::current().name() == Some("main") {
+            let _ = restore_terminal();
+        }
+        default_hook(info);
+    }));
+
     // Setup terminal
     terminal::enable_raw_mode()?;
     let mut stdout = io::stdout();
@@ -301,6 +338,8 @@ async fn run_tui() -> Result<()> {
         }
     }
 
+    app.select_active_session();
+
     // Re-create keyboard reader and hook listeners with the final channel
     // (The original event_tx was used for discovery; now wire up the real one)
     spawn_keyboard_reader(final_tx.clone());
@@ -316,11 +355,21 @@ async fn run_tui() -> Result<()> {
     let result = run_loop(&mut terminal, &mut app).await;
 
     // Restore terminal
-    terminal::disable_raw_mode()?;
-    execute!(terminal.backend_mut(), DisableBracketedPaste, DisableMouseCapture, LeaveAlternateScreen)?;
-    terminal.show_cursor()?;
+    restore_terminal()?;
 
     result
+}
+
+fn restore_terminal() -> Result<()> {
+    terminal::disable_raw_mode()?;
+    execute!(
+        io::stdout(),
+        DisableBracketedPaste,
+        DisableMouseCapture,
+        LeaveAlternateScreen,
+        crossterm::cursor::Show
+    )?;
+    Ok(())
 }
 
 async fn run_loop(

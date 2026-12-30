@@ -46,7 +46,9 @@ impl WorktreeManager {
                 .context("creating worktree parent directory")?;
         }
 
-        let output = Command::new("git")
+        let mut command = Command::new("git");
+        crate::with_user_umask(command.as_std_mut());
+        let output = command
             .args(["worktree", "add", "-b", &branch])
             .arg(&worktree_path)
             .arg("HEAD")

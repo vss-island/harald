@@ -175,6 +175,11 @@ impl AttentionQueue {
         false
     }
 
+    /// Drop whatever the session is waiting for.
+    pub fn remove(&mut self, session_id: &SessionId) -> bool {
+        self.entries.remove(session_id).is_some()
+    }
+
     /// Get the highest-priority entry, respecting FIFO within tiers.
     pub fn peek(&self) -> Option<&QueueEntry> {
         self.entries
@@ -218,10 +223,6 @@ impl AttentionQueue {
 
     pub fn get(&self, session_id: &SessionId) -> Option<&QueueEntry> {
         self.entries.get(session_id)
-    }
-
-    pub fn remove(&mut self, session_id: &SessionId) -> bool {
-        self.entries.remove(session_id).is_some()
     }
 }
 

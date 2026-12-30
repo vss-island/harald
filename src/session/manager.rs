@@ -340,10 +340,10 @@ impl SessionManager {
             let session_id = SessionId(spec.session_id.clone());
             let client = HostClient::connect(&paths, self.pane_size, self.notifier(&session_id))
                 .unwrap_or_else(|e| {
-                    tracing::warn!(session_id = %session_id, "session is no longer running: {:#}", e);
+                    tracing::warn!(session_id = %session_id, "could not reach session: {:#}", e);
                     HostClient::lost(
                         &paths,
-                        &lost_message(&spec),
+                        &lost_message(&spec, &e),
                     )
                 });
             let lost = client.state() == client::LinkState::Lost;
@@ -371,12 +371,22 @@ impl SessionManager {
     }
 
     /// Kill a session by ID.
+    ///
+    /// If its program cannot be stopped, the session and its worktree are kept.
     pub async fn kill(&mut self, session_id: &SessionId) -> Result<()> {
         if let Some(session) = self.sessions.get(session_id) {
             let lost = self
                 .hosted
                 .get(session_id)
                 .is_some_and(|c| c.state() == client::LinkState::Lost);
+            // Kill by pane ID (not nickname — nicknames aren't unique)
+            match self.hosted.get(session_id) {
+                Some(client) => client.kill().await?,
+                None => {
+                    let _ = commands::kill_pane(session.tmux_pane_id.as_str()).await;
+                }
+            }
+
             // Clean up provider hooks (best-effort). Use the same directory hooks
             // were installed into: the worktree path if the session has one, else
             // the original working dir. Using session.working_dir here would leave
@@ -403,13 +413,6 @@ impl SessionManager {
             })
             .await;
 
-            // Kill by pane ID (not nickname — nicknames aren't unique)
-            match self.hosted.get(session_id) {
-                Some(client) => client.kill().await,
-                None => {
-                    let _ = commands::kill_pane(session.tmux_pane_id.as_str()).await;
-                }
-            }
             let rt_dir = self.runtime_dir.clone();
             let sid = session_id.to_string();
             for ext in SESSION_FILE_EXTENSIONS {
@@ -563,8 +566,12 @@ impl SessionManager {
     }
 }
 
-fn lost_message(spec: &HostSpec) -> String {
-    let mut message = String::from("This session is no longer running.\r\n");
+fn lost_message(spec: &HostSpec, error: &anyhow::Error) -> String {
+    let mut message = if error.downcast_ref().is_some_and(client::host_is_gone) {
+        String::from("This session is no longer running.\r\n")
+    } else {
+        format!("Herald could not connect to this session: {error:#}\r\n")
+    };
     if let Some(worktree) = &spec.worktree_path {
         message.push_str(&format!("Its worktree is kept at {}\r\n", worktree.display()));
     }

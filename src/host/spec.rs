@@ -8,6 +8,9 @@ use serde::{Deserialize, Serialize};
 
 /// Everything the host needs to start a session, and everything Herald needs
 /// to show it again after a restart.
+///
+/// Hosts outlive Herald upgrades, so files written by older versions must stay
+/// readable: give every field added from now on `#[serde(default)]`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HostSpec {
     pub session_id: String,
@@ -127,4 +130,22 @@ pub fn list(dir: &Path) -> Vec<(HostPaths, HostSpec)> {
         .collect();
     found.sort_by_key(|(_, s)| s.created_at);
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_files_from_the_first_version() {
+        // Do not add fields here. Sessions started by that version may still
+        // be running.
+        let spec: HostSpec = serde_json::from_str(
+            r#"{"session_id": "s", "nickname": "n", "prompt": "p", "provider_id": "claude-code",
+                "working_dir": "/w", "worktree_path": null, "program": "claude", "args": ["--", "p"],
+                "cwd": "/w", "cols": 80, "rows": 24, "created_at": 1}"#,
+        )
+        .unwrap();
+        assert_eq!(spec.nickname, "n");
+    }
 }
