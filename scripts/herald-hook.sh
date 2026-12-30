@@ -28,11 +28,12 @@ import sys, json
 d = json.loads(sys.stdin.read())
 print(json.dumps({k: d.get(k) for k in ('session_id','hook_event_name','tool_name','tool_use_id','notification_type')}))" 2>/dev/null && return
     fi
-    # Last resort: extract only the hook_event_name and session_id with grep
+    # Last resort: extract only the names and the session id with grep
     # This is lossy but safe — never leaks tool_input
     local name=$(echo "$EVENT" | grep -o '"hook_event_name":"[^"]*"' | head -1)
     local sid=$(echo "$EVENT" | grep -o '"session_id":"[^"]*"' | head -1)
-    echo "{${sid},${name}}"
+    local type=$(echo "$EVENT" | grep -o '"notification_type":"[^"]*"' | head -1)
+    echo "{${sid},${name}${type:+,$type}}"
 }
 
 REDACTED=$(redact_event)
