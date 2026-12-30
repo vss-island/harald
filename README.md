@@ -29,12 +29,12 @@ Herald lets you run multiple Claude Code sessions from a single terminal. It mon
 - **Priority-based attention queue** — Errors surface first, then permission prompts, then completions
 - **Auto-switch** — When you're idle, Herald automatically brings the most critical session to the foreground
 - **Embedded terminal** — Interact directly with the active session; keystrokes are forwarded to Claude Code
-- **Session persistence** — Sessions run in tmux, so they survive Herald restarts or crashes
+- **Session persistence** — Sessions run outside Herald, so they survive Herald restarts or crashes
 - **Event buffering** — If Herald goes down, hook events buffer to disk and are drained on restart
 
 ## Prerequisites
 
-- **tmux** 3.0+ — `brew install tmux` (macOS) or `apt install tmux` (Linux)
+- **tmux** 3.0+ — `brew install tmux` (macOS) or `apt install tmux` (Linux). Not needed with the [native backend](#running-without-tmux)
 - **Claude Code** CLI — `claude` must be available in your PATH
 - **Rust** 1.92+ — only needed to build from source
 
@@ -54,7 +54,7 @@ Once Herald is running:
 
 1. Press **`n`** to open the new session dialog
 2. Enter a **nickname** (e.g. "fix-auth"), **working directory**, and **prompt**
-3. Press **Enter** — Herald launches Claude Code in a tmux window and starts monitoring
+3. Press **Enter** — Herald launches Claude Code and starts monitoring
 4. When a session needs attention, it appears in the main area. Type your response directly.
 5. Press **Esc** to return to the sidebar and check on other sessions.
 
@@ -71,7 +71,7 @@ Once Herald is running:
 | `Tab` | Switch to main area |
 | `d` | Dismiss attention alert for selected session |
 | `x` / `Delete` | Kill selected session |
-| `q` / `Ctrl+c` | Quit Herald (sessions persist in tmux) |
+| `q` / `Ctrl+c` | Quit Herald (sessions keep running) |
 
 ### Main area
 
@@ -80,11 +80,30 @@ Once Herald is running:
 | `Esc` | Return to sidebar |
 | Any other key | Forwarded to the active Claude Code session |
 
+## Running without tmux
+
+Herald can run sessions itself, without tmux. This is new, so tmux is still the default. To try it once:
+
+```bash
+HERALD_BACKEND=native herald
+```
+
+To keep it on, add this to `herald.toml`:
+
+```toml
+[sessions]
+backend = "native"
+```
+
+Each session then gets its own small background process, which keeps Claude Code running when Herald quits or crashes. Compared with tmux, sessions fill the whole main area, all keys are passed on, and output is drawn as it arrives.
+
+The setting only decides where new sessions run. Sessions already open in the other backend stay in the list. Sessions end when the computer restarts; Herald then lists them as stopped and keeps their worktrees.
+
 ## How It Works
 
 Herald combines three mechanisms:
 
-1. **tmux** handles terminal emulation and process lifecycle. Each Claude Code session runs in its own tmux window. Herald connects via tmux control mode to stream output in real-time (no polling).
+1. **tmux** handles terminal emulation and process lifecycle. Each Claude Code session runs in its own tmux window, and Herald reads the visible one with `tmux capture-pane`. With the native backend, a background Herald process per session does this job and streams output to Herald over a Unix socket.
 
 2. **Claude Code hooks** provide structured events. Herald registers hook scripts that fire on permission requests, tool errors, completions, and other lifecycle events. Events are delivered over Unix domain sockets.
 
@@ -123,7 +142,8 @@ herald/
 │   ├── tui/                 # UI components (layout, sidebar, main area, dialogs)
 │   ├── session/             # Session model, lifecycle manager, terminal buffer
 │   ├── events/              # Hook event types, attention queue, socket listener
-│   └── tmux/                # tmux control mode client and CLI wrappers
+│   ├── host/                # Native backend: background process, protocol, terminal screen
+│   └── tmux/                # tmux CLI wrappers
 ├── scripts/
 │   ├── herald-hook.py       # Hook script (Python, primary)
 │   └── herald-hook.sh       # Hook script (Bash, fallback)

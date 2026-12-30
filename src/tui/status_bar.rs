@@ -11,11 +11,18 @@ pub struct StatusBar<'a> {
     session_count: usize,
     attention_count: usize,
     hints: &'a str,
+    error: Option<&'a str>,
 }
 
 impl<'a> StatusBar<'a> {
     pub fn new(focus_label: &'a str, session_count: usize, attention_count: usize, hints: &'a str) -> Self {
-        Self { focus_label, session_count, attention_count, hints }
+        Self { focus_label, session_count, attention_count, hints, error: None }
+    }
+
+    /// Show an error in place of the usual details.
+    pub fn error(mut self, error: Option<&'a str>) -> Self {
+        self.error = error;
+        self
     }
 }
 
@@ -32,7 +39,7 @@ impl<'a> Widget for StatusBar<'a> {
             Span::styled("all clear", Style::default().fg(Color::Green).bg(BG))
         };
 
-        let line = Line::from(vec![
+        let mut line = Line::from(vec![
             Span::styled(" herald ", Style::default().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD)),
             Span::styled(format!(" {} ", self.focus_label), Style::default().fg(Color::Cyan).bg(BG)),
             Span::styled(" | ", Style::default().fg(Color::DarkGray).bg(BG)),
@@ -42,6 +49,11 @@ impl<'a> Widget for StatusBar<'a> {
             Span::styled(" | ", Style::default().fg(Color::DarkGray).bg(BG)),
             Span::styled(self.hints, Style::default().fg(Color::DarkGray).bg(BG)),
         ]);
+
+        if let Some(error) = self.error {
+            line.spans.truncate(3);
+            line.spans.push(Span::styled(error, Style::default().fg(Color::Red).bg(BG)));
+        }
 
         buf.set_line(area.x, area.y, &line, area.width);
     }
@@ -64,6 +76,14 @@ mod tests {
         let widget = StatusBar::new("TERMINAL", 5, 2, "q:quit n:new x:kill C-g:sidebar");
         let output = render_to_string(widget, 80, 1);
         insta::assert_snapshot!(output);
+    }
+
+    #[test]
+    fn status_bar_error() {
+        let widget = StatusBar::new("SIDEBAR", 1, 0, "q:quit").error(Some("could not stop it"));
+        let output = render_to_string(widget, 80, 1);
+        assert!(output.contains("SIDEBAR  | could not stop it"), "{output}");
+        assert!(!output.contains("q:quit"));
     }
 
     #[test]

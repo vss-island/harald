@@ -15,7 +15,7 @@ cargo clippy                   # Lint checks
 cargo insta review             # Review snapshot test changes
 ```
 
-**Prerequisites:** tmux 3.0+, Claude Code CLI (`claude`) in PATH, Rust 1.92+.
+**Prerequisites:** tmux 3.0+ (not for the native backend), Claude Code CLI (`claude`) in PATH, Rust 1.92+.
 
 ## Architecture
 
@@ -34,7 +34,6 @@ Herald is a TUI session orchestrator that manages multiple concurrent Claude Cod
 |--------|---------------|
 | `src/app.rs` | Central state, key routing, focus management (Sidebar/Main/Dialog), rendering orchestration |
 | `src/session/manager.rs` | Session lifecycle (launch/kill), hook config generation, tmux session discovery |
-| `src/session/terminal.rs` | VTE terminal emulator — parses tmux control mode output into a styled cell grid |
 | `src/events/queue.rs` | Priority-based attention queue with debounce, fairness, and stale entry expiry |
 | `src/events/hook_listener.rs` | Unix socket listener with buffer-file recovery for crash resilience |
 | `src/events/status_mapper.rs` | Pure function mapping hook events → SessionStatus transitions |
@@ -43,8 +42,19 @@ Herald is a TUI session orchestrator that manages multiple concurrent Claude Cod
 | `src/input/tmux_keys.rs` | Key-to-tmux escape sequence mapping |
 | `src/tui/sidebar.rs` | Session list widget with status-colored indicators |
 | `src/tui/dialogs.rs` | New session dialog with Tab field cycling and path completion |
-| `src/tmux/control.rs` | Parses tmux control mode `%output` events, handles escape decoding |
+| `src/tmux/commands.rs` | tmux CLI wrappers |
+| `src/host/server.rs` | Native backend: background process that owns one session's terminal (`herald __host <spec>`) |
+| `src/host/client.rs` | Herald's connection to a host: launch, reconnect, input, kill |
+| `src/host/screen.rs` | Terminal emulation (`alacritty_terminal`), drawing, and snapshots for reconnecting clients |
+| `src/host/protocol.rs` | Host/client framing. Hosts outlive upgrades, so keep it compatible |
+| `src/input/term_keys.rs` | Key, paste and mouse wheel encoding for hosted sessions |
 | `scripts/herald-hook.py` | Primary hook script (Python); `herald-hook.sh` is the bash fallback |
+
+### Session Backends
+
+`[sessions] backend` in `herald.toml`, or `HERALD_BACKEND`, chooses what runs new sessions: `tmux` (default) or `native`. Existing sessions of either kind are always discovered.
+
+With `native`, each session has a host process that owns the PTY and keeps its own copy of the screen. It forwards raw output, and Herald parses it locally. A client gets a snapshot when it connects, and one that falls behind is dropped and resynchronizes the same way. Host files live in `~/.herald/run` (`HERALD_STATE_DIR` overrides it), not the runtime directory, because macOS clears old files from `$TMPDIR`.
 
 ### SessionStatus State Machine
 

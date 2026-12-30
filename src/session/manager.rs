@@ -4,9 +4,12 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 
+use crate::config::BackendKind;
+use crate::host::client::{self, HostClient, Notify};
+use crate::host::spec::{self, HostPaths, HostSpec};
 use crate::provider::registry::ProviderRegistry;
 use crate::provider::{HookSetupContext, PromptDelivery};
-use crate::session::model::{PaneId, Session, SessionId};
+use crate::session::model::{PaneId, Session, SessionId, SessionStatus};
 use crate::tmux::commands;
 
 const TMUX_SESSION_NAME: &str = "herald";
@@ -16,8 +19,19 @@ const PANE_WORKDIR_KEY: &str = "@herald_working_dir";
 const PANE_WORKTREE_KEY: &str = "@herald_worktree_path";
 const SESSION_FILE_EXTENSIONS: &[&str] = &["sock", "buffer", "prompt", "lock"];
 
+/// Called with a session's id when a hosted session has something new.
+pub type SessionNotify = Arc<dyn Fn(SessionId) + Send + Sync>;
+
 /// Manages the lifecycle of AI coding sessions.
 pub struct SessionManager {
+    /// What runs new sessions. Existing sessions of either kind keep working.
+    backend: BackendKind,
+    /// Connections to the sessions Herald hosts itself. Sessions that are not
+    /// in here run in tmux.
+    hosted: HashMap<SessionId, HostClient>,
+    notify: SessionNotify,
+    /// Size of the area sessions are drawn in, as (columns, rows).
+    pane_size: (u16, u16),
     sessions: HashMap<SessionId, Session>,
     runtime_dir: PathBuf,
     terminal_rows: u16,
@@ -27,11 +41,42 @@ pub struct SessionManager {
 impl SessionManager {
     pub fn new(runtime_dir: PathBuf, terminal_rows: u16, registry: Arc<ProviderRegistry>) -> Self {
         Self {
+            backend: BackendKind::default(),
+            hosted: HashMap::new(),
+            notify: Arc::new(|_| {}),
+            pane_size: (80, 24),
             sessions: HashMap::new(),
             runtime_dir,
             terminal_rows,
             registry,
         }
+    }
+
+    /// Choose what runs new sessions, and who hears about hosted ones.
+    pub fn configure(&mut self, backend: BackendKind, notify: SessionNotify) {
+        self.backend = backend;
+        self.notify = notify;
+    }
+
+    /// The connection to a session Herald hosts itself, or `None` for tmux.
+    pub fn hosted(&self, session_id: &SessionId) -> Option<&HostClient> {
+        self.hosted.get(session_id)
+    }
+
+    /// Tell hosted sessions how much room they have.
+    pub fn set_pane_size(&mut self, cols: u16, rows: u16) {
+        if cols == 0 || rows == 0 || self.pane_size == (cols, rows) {
+            return;
+        }
+        self.pane_size = (cols, rows);
+        for client in self.hosted.values() {
+            client.resize(cols, rows);
+        }
+    }
+
+    fn notifier(&self, session_id: &SessionId) -> Notify {
+        let (notify, id) = (self.notify.clone(), session_id.clone());
+        Arc::new(move || notify(id.clone()))
     }
 
     /// Ensure the tmux session exists.
@@ -116,6 +161,46 @@ impl SessionManager {
         if let Err(e) = install_result {
             rollback_worktree(&worktree_path, &repo_path).await;
             return Err(e);
+        }
+
+        if self.backend == BackendKind::Native {
+            let launched = self
+                .launch_hosted(
+                    nickname,
+                    prompt,
+                    working_dir,
+                    provider_id,
+                    &session_id,
+                    worktree_path.as_deref(),
+                )
+                .await;
+            let client = match launched {
+                Ok(client) => client,
+                Err(e) => {
+                    rollback_hooks(
+                        &self.registry,
+                        provider_id,
+                        &session_id,
+                        effective_dir,
+                        &self.runtime_dir,
+                    )
+                    .await;
+                    rollback_worktree(&worktree_path, &repo_path).await;
+                    return Err(e);
+                }
+            };
+            let mut session = Session::new(
+                session_id.clone(),
+                nickname.to_string(),
+                prompt.to_string(),
+                working_dir.to_path_buf(),
+                provider_id.to_string(),
+            );
+            session.worktree_path = worktree_path;
+            session.repo_path = repo_path;
+            self.hosted.insert(session_id.clone(), client);
+            self.sessions.insert(session_id.clone(), session);
+            return Ok(session_id);
         }
 
         // Create pane. If this fails, roll back hooks + worktree so a bad
@@ -208,9 +293,100 @@ impl SessionManager {
         Ok(session_id)
     }
 
+    /// Start a background process that runs the provider for this session.
+    async fn launch_hosted(
+        &self,
+        nickname: &str,
+        prompt: &str,
+        working_dir: &Path,
+        provider_id: &str,
+        session_id: &SessionId,
+        worktree_path: Option<&Path>,
+    ) -> Result<HostClient> {
+        let provider = self
+            .registry
+            .get_by_id(provider_id)
+            .ok_or_else(|| anyhow::anyhow!("unknown provider: {}", provider_id))?;
+        let cwd = worktree_path.unwrap_or(working_dir);
+        let command = provider.launch_command(cwd, prompt)?;
+        let spec = HostSpec {
+            session_id: session_id.to_string(),
+            nickname: nickname.to_string(),
+            prompt: prompt.to_string(),
+            provider_id: provider_id.to_string(),
+            working_dir: working_dir.to_path_buf(),
+            worktree_path: worktree_path.map(Path::to_path_buf),
+            program: command.program,
+            args: command.args,
+            cwd: cwd.to_path_buf(),
+            cols: self.pane_size.0,
+            rows: self.pane_size.1,
+            created_at: HostSpec::now_epoch(),
+        };
+        let dir = spec::state_dir()?;
+        crate::ensure_runtime_dir(&dir)?;
+        let paths = HostPaths::new(&dir, session_id.as_str());
+        let notify = self.notifier(session_id);
+        tokio::task::spawn_blocking(move || client::launch(&spec, &paths, notify)).await?
+    }
+
+    /// Reconnect to sessions hosted by background processes.
+    ///
+    /// A session whose process is gone, for example after a reboot, is still
+    /// listed, so that its worktree does not go unnoticed.
+    pub async fn discover_hosted(&mut self) -> Result<Vec<SessionId>> {
+        let mut discovered = Vec::new();
+        for (paths, spec) in spec::list(&spec::state_dir()?) {
+            let session_id = SessionId(spec.session_id.clone());
+            let client = HostClient::connect(&paths, self.pane_size, self.notifier(&session_id))
+                .unwrap_or_else(|e| {
+                    tracing::warn!(session_id = %session_id, "could not reach session: {:#}", e);
+                    HostClient::lost(
+                        &paths,
+                        &lost_message(&spec, &e),
+                    )
+                });
+            let lost = client.state() == client::LinkState::Lost;
+
+            let mut session = Session::new(
+                session_id.clone(),
+                spec.nickname.clone(),
+                spec.prompt.clone(),
+                spec.working_dir.clone(),
+                spec.provider_id.clone(),
+            );
+            session.created_at = spec.created_instant();
+            if spec.worktree_path.is_some() {
+                session.repo_path = crate::worktree::git_toplevel(&spec.working_dir).await.ok();
+            }
+            session.worktree_path = spec.worktree_path;
+            if lost {
+                session.status = SessionStatus::Stopped;
+            }
+            self.hosted.insert(session_id.clone(), client);
+            self.sessions.insert(session_id.clone(), session);
+            discovered.push(session_id);
+        }
+        Ok(discovered)
+    }
+
     /// Kill a session by ID.
+    ///
+    /// If its program cannot be stopped, the session and its worktree are kept.
     pub async fn kill(&mut self, session_id: &SessionId) -> Result<()> {
         if let Some(session) = self.sessions.get(session_id) {
+            let lost = self
+                .hosted
+                .get(session_id)
+                .is_some_and(|c| c.state() == client::LinkState::Lost);
+            // Kill by pane ID (not nickname — nicknames aren't unique)
+            match self.hosted.get(session_id) {
+                Some(client) => client.kill().await?,
+                None => {
+                    let _ = commands::kill_pane(session.tmux_pane_id.as_str()).await;
+                }
+            }
+
             // Clean up provider hooks (best-effort). Use the same directory hooks
             // were installed into: the worktree path if the session has one, else
             // the original working dir. Using session.working_dir here would leave
@@ -237,23 +413,27 @@ impl SessionManager {
             })
             .await;
 
-            // Kill by pane ID (not nickname — nicknames aren't unique)
-            let _ = commands::kill_pane(session.tmux_pane_id.as_str()).await;
             let rt_dir = self.runtime_dir.clone();
             let sid = session_id.to_string();
             for ext in SESSION_FILE_EXTENSIONS {
-                let _ = tokio::fs::remove_file(rt_dir.join(format!("{}.{}", &sid, ext))).await;
+                let _ = tokio::fs::remove_file(rt_dir.join(format!("{}.{}", sid, ext))).await;
             }
 
             // Clean up worktree if session had one. Awaited (not detached) so
             // that a user quitting Herald right after kill() doesn't cancel
             // the removal task and leave the worktree behind.
-            if let (Some(wt_path), Some(repo)) = (&session.worktree_path, &session.repo_path) {
+            //
+            // A lost session ended without the user asking for it, so its
+            // worktree may hold work they have not seen. Keep that one.
+            if lost {
+                tracing::info!(worktree = ?session.worktree_path, "keeping worktree of lost session");
+            } else if let (Some(wt_path), Some(repo)) = (&session.worktree_path, &session.repo_path) {
                 if let Err(e) = crate::worktree::WorktreeManager::remove(repo, wt_path).await {
                     tracing::warn!("failed to clean up worktree: {}", e);
                 }
             }
         }
+        self.hosted.remove(session_id);
         self.sessions.remove(session_id);
         Ok(())
     }
@@ -384,6 +564,19 @@ impl SessionManager {
 
         Ok(discovered)
     }
+}
+
+fn lost_message(spec: &HostSpec, error: &anyhow::Error) -> String {
+    let mut message = if error.downcast_ref().is_some_and(client::host_is_gone) {
+        String::from("This session is no longer running.\r\n")
+    } else {
+        format!("Herald could not connect to this session: {error:#}\r\n")
+    };
+    if let Some(worktree) = &spec.worktree_path {
+        message.push_str(&format!("Its worktree is kept at {}\r\n", worktree.display()));
+    }
+    message.push_str("Kill it from the sidebar to remove it from the list.");
+    message
 }
 
 /// Remove a partially-installed worktree during launch failure. Best-effort —

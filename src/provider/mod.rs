@@ -19,6 +19,10 @@ pub struct HookSetupContext<'a> {
 pub struct LaunchCommand {
     /// The shell command string to send to the tmux pane.
     pub command: String,
+    /// Program and arguments, prompt included, for a session Herald hosts
+    /// itself. Run directly, without a shell.
+    pub program: String,
+    pub args: Vec<String>,
     /// How to deliver the initial prompt to the provider.
     pub prompt_delivery: PromptDelivery,
 }

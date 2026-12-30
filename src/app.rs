@@ -12,14 +12,16 @@ use crate::config::{self, DialogKeys, KeyBindings, SidebarKeys};
 use crate::events::queue::AttentionQueue;
 use crate::events::types::HookEvent;
 use crate::input::batcher::KeyBatcher;
+use crate::host::client::{HostClient, LinkState};
+use crate::input::term_keys;
 use crate::input::tmux_keys::{self, TmuxKey};
 use crate::provider::registry::ProviderRegistry;
 use crate::session::manager::SessionManager;
-use crate::session::model::SessionId;
+use crate::session::model::{SessionId, SessionStatus};
 use crate::session::state_machine::{self, SessionEvent};
 use crate::tui::dialogs::NewSessionDialog;
 use crate::tui::layout;
-use crate::tui::main_area::MainArea;
+use crate::tui::main_area::{HostedArea, MainArea};
 use crate::tui::sidebar::Sidebar;
 
 /// Which part of the UI has keyboard focus.
@@ -94,6 +96,8 @@ pub struct App {
     pub captured_content: Option<String>,
     /// Session ID pending kill (processed async in the event loop)
     pub pending_kill: Option<SessionId>,
+    /// Shown in the status bar until the next key press.
+    error: Option<String>,
     /// Channel for sending events into the main loop (used to spawn hook listeners)
     pub event_tx: Option<mpsc::UnboundedSender<crate::AppEvent>>,
     /// Receiver end — moved into the run_loop
@@ -103,6 +107,8 @@ pub struct App {
     pub keybindings: KeyBindings,
     /// Lines scrolled back from the bottom (0 = live view)
     pub scroll_offset: u16,
+    /// Where the active session is drawn, without its border.
+    pane_area: Rect,
     idle_threshold: Duration,
 }
 
@@ -127,11 +133,13 @@ impl App {
             runtime_dir,
             captured_content: None,
             pending_kill: None,
+            error: None,
             event_tx: None,
             event_rx: rx,
             key_batcher: KeyBatcher::new(),
             keybindings,
             scroll_offset: 0,
+            pane_area: Rect::default(),
             idle_threshold: Duration::from_secs(3),
         }
     }
@@ -140,8 +148,9 @@ impl App {
     pub fn handle_hook_event(&mut self, event: HookEvent) {
         let session_id = event.session_id.clone();
 
-        // Ignore events from sessions we don't manage (stale buffer events)
-        if self.session_manager.get(&session_id).is_none() {
+        // Ignore events from sessions we don't manage (stale buffer events),
+        // and late ones from sessions that have ended
+        if self.session_manager.get(&session_id).is_none() || self.has_ended(&session_id) {
             return;
         }
 
@@ -174,12 +183,116 @@ impl App {
         }
     }
 
+    /// The active session, if Herald hosts it itself rather than tmux.
+    pub fn active_hosted(&self) -> Option<&HostClient> {
+        self.session_manager.hosted(self.active_session_id.as_ref()?)
+    }
+
+    /// Whether the session's program is known to have ended.
+    ///
+    /// The status does not tell, because dismissing a finished turn also sets
+    /// it to stopped.
+    fn has_ended(&self, id: &SessionId) -> bool {
+        self.session_manager
+            .hosted(id)
+            .is_some_and(|client| client.state() != LinkState::Running)
+    }
+
+    /// Fit sessions to a terminal of this size.
+    pub fn set_terminal_size(&mut self, area: Rect) {
+        self.pane_area = crate::tui::main_area::inner_area(content_area(area));
+        self.session_manager.set_pane_size(self.pane_area.width, self.pane_area.height);
+    }
+
+    /// A hosted session has new output or has ended.
+    ///
+    /// Returns whether the screen needs drawing.
+    pub fn handle_session_update(&mut self, id: &SessionId) -> bool {
+        let ended = self.has_ended(id);
+        let mut status_changed = false;
+        if ended {
+            // Nobody can answer it any more.
+            status_changed = self.attention_queue.remove(id);
+            if let Some(session) = self.session_manager.get_mut(id) {
+                if !matches!(session.status, SessionStatus::Stopped) {
+                    if let Some(status) =
+                        state_machine::transition(&session.status, &SessionEvent::ProcessExited)
+                    {
+                        session.status = status;
+                        status_changed = true;
+                    }
+                }
+            }
+        }
+        status_changed || self.active_session_id.as_ref() == Some(id)
+    }
+
+    /// Scroll the active session; positive goes back in history.
+    fn scroll(&mut self, lines: i16) {
+        if let Some(client) = self.active_hosted() {
+            client.screen().scroll(lines as i32);
+        } else {
+            self.scroll_offset = self.scroll_offset.saturating_add_signed(lines);
+        }
+    }
+
+    /// Where the terminal cursor belongs, if a session wants it shown.
+    pub fn cursor_position(&self) -> Option<(u16, u16)> {
+        if self.focus != Focus::MainArea {
+            return None;
+        }
+        let (x, y) = self.active_hosted()?.screen().cursor()?;
+        (x < self.pane_area.width && y < self.pane_area.height)
+            .then_some((self.pane_area.x + x, self.pane_area.y + y))
+    }
+
+    /// Handle pasted text.
+    pub fn handle_paste(&mut self, text: &str) {
+        self.last_keypress = Instant::now();
+        match self.focus {
+            Focus::Sidebar => {}
+            Focus::Dialog => {
+                if let Some(input) = self.dialog.active_input() {
+                    // Dialog fields hold a single line.
+                    for c in text.trim_end().chars() {
+                        input.insert(if c.is_control() { ' ' } else { c });
+                    }
+                }
+            }
+            Focus::MainArea => {
+                self.scroll_offset = 0;
+                if let Some(client) = self.active_hosted() {
+                    let bracketed = {
+                        let mut screen = client.screen();
+                        screen.scroll_to_bottom();
+                        screen.bracketed_paste()
+                    };
+                    client.send_input(term_keys::encode_paste(text, bracketed));
+                    return;
+                }
+                self.flush_key_batch();
+                let pane = self
+                    .active_session_id
+                    .as_ref()
+                    .and_then(|id| self.session_manager.get(id))
+                    .map(|s| s.tmux_pane_id.0.clone());
+                if let Some(pane) = pane {
+                    let text = text.replace("\r\n", "\r").replace('\n', "\r");
+                    tokio::spawn(async move {
+                        let _ = crate::tmux::commands::send_keys_literal(&pane, &text).await;
+                    });
+                }
+            }
+        }
+    }
+
     /// Handle a keyboard event.
     ///
     /// When main area is focused, ALL keys go to the tmux pane (except Esc).
     /// When sidebar is focused, keys control herald (n/x/q/j/k/Enter/etc).
     /// Ctrl-C only quits herald from the sidebar — in the main area it goes to Claude.
     pub async fn handle_key(&mut self, key: KeyEvent) {
+        self.error = None;
         self.last_keypress = Instant::now();
 
         match self.focus {
@@ -270,15 +383,32 @@ impl App {
         if self.focus != Focus::MainArea {
             return;
         }
-        match mouse.kind {
-            MouseEventKind::ScrollUp => {
-                self.scroll_offset = self.scroll_offset.saturating_add(3);
+        let up = match mouse.kind {
+            MouseEventKind::ScrollUp => true,
+            MouseEventKind::ScrollDown => false,
+            _ => return,
+        };
+        // Full-screen programs scroll their own content.
+        if let Some(client) = self.active_hosted() {
+            let screen = client.screen();
+            let input = if screen.wants_mouse() {
+                let col = mouse.column.saturating_sub(self.pane_area.x);
+                let row = mouse.row.saturating_sub(self.pane_area.y);
+                Some(term_keys::encode_wheel(up, col, row))
+            } else if screen.alternate_screen() {
+                let code = if up { KeyCode::Up } else { KeyCode::Down };
+                term_keys::encode_key(code.into(), screen.app_cursor_keys())
+                    .map(|key| key.repeat(3))
+            } else {
+                None
+            };
+            drop(screen);
+            if let Some(input) = input {
+                client.send_input(input);
+                return;
             }
-            MouseEventKind::ScrollDown => {
-                self.scroll_offset = self.scroll_offset.saturating_sub(3);
-            }
-            _ => {}
         }
+        self.scroll(if up { 3 } else { -3 });
     }
 
     fn handle_main_area_key(&mut self, key: KeyEvent) {
@@ -289,19 +419,33 @@ impl App {
             return;
         }
 
-        // Scroll keybindings — intercepted, NOT forwarded to tmux
-        if config::key_matches(&key, &self.keybindings.main_area.scroll_up) {
-            self.scroll_offset = self.scroll_offset.saturating_add(5);
+        // Scroll keybindings — intercepted, not forwarded, unless a full-screen
+        // program is showing: it has no scrollback, so it gets the key.
+        let full_screen = self.active_hosted().is_some_and(|c| c.screen().alternate_screen());
+        if !full_screen && config::key_matches(&key, &self.keybindings.main_area.scroll_up) {
+            self.scroll(5);
             return;
         }
-        if config::key_matches(&key, &self.keybindings.main_area.scroll_down) {
-            self.scroll_offset = self.scroll_offset.saturating_sub(5);
+        if !full_screen && config::key_matches(&key, &self.keybindings.main_area.scroll_down) {
+            self.scroll(-5);
             return;
         }
 
         // Any other key resets scroll to live view
         if self.scroll_offset > 0 {
             self.scroll_offset = 0;
+        }
+
+        if let Some(client) = self.active_hosted() {
+            let app_cursor = {
+                let mut screen = client.screen();
+                screen.scroll_to_bottom();
+                screen.app_cursor_keys()
+            };
+            if let Some(bytes) = term_keys::encode_key(key, app_cursor) {
+                client.send_input(bytes);
+            }
+            return;
         }
 
         // Forward all keys to the active tmux pane (including Esc)
@@ -370,7 +514,14 @@ impl App {
                 {
                     let nickname = self.dialog.nickname.text.clone();
                     let prompt = self.dialog.prompt.text.clone();
-                    let working_dir = PathBuf::from(&self.dialog.working_dir.text);
+                    let working_dir = match resolve_dir(&self.dialog.working_dir.text) {
+                        Ok(dir) => dir,
+                        Err(e) => {
+                            self.error = Some(e.to_string());
+                            self.dialog.active_field = crate::tui::dialogs::DialogField::WorkingDir;
+                            return;
+                        }
+                    };
                     let provider_id = self.session_manager
                         .provider_id_at(self.dialog.provider_index)
                         .unwrap_or_else(|| "claude-code".to_string());
@@ -400,7 +551,8 @@ impl App {
                             self.focus = Focus::MainArea;
                         }
                         Err(e) => {
-                            tracing::error!("failed to launch session: {}", e);
+                            tracing::error!("failed to launch session: {:#}", e);
+                            self.error = Some(format!("Not launched: {e:#}"));
                         }
                     }
                 } else {
@@ -447,6 +599,7 @@ impl App {
         };
         tracing::info!(session_id = %id, "killing session");
         // Transition state before killing tmux pane
+        let old_status = self.session_manager.get(&id).map(|s| s.status.clone());
         if let Some(session) = self.session_manager.get_mut(&id) {
             if let Some(new_status) = state_machine::transition(
                 &session.status,
@@ -456,10 +609,14 @@ impl App {
             }
         }
         if let Err(e) = self.session_manager.kill(&id).await {
-            tracing::error!(session_id = %id, "failed to kill session: {}", e);
+            tracing::error!(session_id = %id, "failed to kill session: {:#}", e);
+            self.error = Some(format!("Not killed: {e:#}"));
+            if let (Some(session), Some(status)) = (self.session_manager.get_mut(&id), old_status) {
+                session.status = status;
+            }
+            return;
         }
-        self.attention_queue.dismiss_error(&id);
-        self.attention_queue.dismiss_completion(&id);
+        self.attention_queue.remove(&id);
 
         // Fix active session and sidebar index
         if self.active_session_id.as_ref() == Some(&id) {
@@ -565,6 +722,14 @@ impl App {
         Instant::now().duration_since(self.last_keypress) > self.idle_threshold
     }
 
+    /// Point the sidebar at the session that is on screen.
+    pub fn select_active_session(&mut self) {
+        let ids = self.session_ids();
+        if let Some(index) = ids.iter().position(|id| self.active_session_id.as_ref() == Some(id)) {
+            self.sidebar_index = index;
+        }
+    }
+
     /// Get sorted session IDs (stable ordering for sidebar).
     fn session_ids(&self) -> Vec<SessionId> {
         let mut ids: Vec<SessionId> = self
@@ -605,11 +770,11 @@ impl App {
                     if s.prompt.is_empty() {
                         format!("{} — {} — {}", s.nickname, dir, age)
                     } else {
-                        let prompt = if s.prompt.len() > 40 {
-                            format!("{}…", &s.prompt[..39])
-                        } else {
-                            s.prompt.clone()
-                        };
+                        let mut prompt: String = s.prompt.chars().take(40).collect();
+                        if s.prompt.chars().nth(40).is_some() {
+                            prompt.pop();
+                            prompt.push('…');
+                        }
                         format!("{} — {} — {} — \"{}\"", s.nickname, dir, age, prompt)
                     }
                 })
@@ -617,8 +782,14 @@ impl App {
         } else {
             "herald".to_string()
         };
-        let main = MainArea::new(self.captured_content.clone(), title, self.scroll_offset);
-        Widget::render(main, content_area, buf);
+        if let Some(client) = self.active_hosted() {
+            client.clear_dirty();
+            let mut screen = client.screen();
+            HostedArea::new(&mut screen, &title).render(content_area, buf);
+        } else {
+            let main = MainArea::new(self.captured_content.clone(), title, self.scroll_offset);
+            Widget::render(main, content_area, buf);
+        }
 
         // Render dialog overlay if visible
         if self.dialog.visible {
@@ -643,9 +814,30 @@ impl App {
         );
         let status_bar = crate::tui::status_bar::StatusBar::new(
             focus_label, self.session_manager.session_count(), attention_count, &hints,
-        );
+        )
+        .error(self.error.as_deref());
         Widget::render(status_bar, status_area, buf);
     }
+}
+
+/// Turn what the user typed into the full path of an existing directory.
+fn resolve_dir(text: &str) -> anyhow::Result<PathBuf> {
+    let text = text.trim();
+    let dir = match (text.strip_prefix('~'), dirs::home_dir()) {
+        (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with('/') => {
+            home.join(rest.trim_start_matches('/'))
+        }
+        _ => PathBuf::from(text),
+    };
+    if text.is_empty() || !dir.is_dir() {
+        anyhow::bail!("Not a directory: {text:?}");
+    }
+    Ok(std::path::absolute(dir)?)
+}
+
+/// The part of the terminal that shows the active session, with its border.
+fn content_area(area: Rect) -> Rect {
+    layout::split_content_status(layout::split_main_sidebar(area).0).0
 }
 
 fn format_elapsed(d: Duration) -> String {
@@ -888,7 +1080,6 @@ mod tests {
 
     #[test]
     fn app_with_sessions() {
-        use crate::session::model::SessionStatus;
         let mut app = make_app();
         add_fake_session(&mut app, "s1");
         add_fake_session(&mut app, "s2");
@@ -1011,5 +1202,45 @@ mod tests {
         app.scroll_offset = 10;
         app.handle_key(KeyEvent::from(KeyCode::PageDown)).await;
         assert_eq!(app.scroll_offset, 5);
+    }
+
+    #[test]
+    fn resolve_dir_needs_an_existing_directory() {
+        let here = std::env::current_dir().unwrap();
+        assert_eq!(resolve_dir(".").unwrap(), here);
+        assert_eq!(resolve_dir("src").unwrap(), here.join("src"));
+        assert_eq!(resolve_dir(" /tmp ").unwrap(), PathBuf::from("/tmp"));
+        assert_eq!(resolve_dir("~").unwrap(), dirs::home_dir().unwrap());
+        for bad in ["", "~/no such directory", "missing", "Cargo.toml", "~nobody"] {
+            assert!(resolve_dir(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn long_prompts_are_cut_between_characters() {
+        let mut app = make_app();
+        add_fake_session(&mut app, "s1");
+        app.active_session_id = Some(sid("s1"));
+        let prompt = "é".repeat(39) + "——";
+        app.session_manager.get_mut(&sid("s1")).unwrap().prompt = prompt;
+        app.render(Rect::new(0, 0, 200, 24), &mut Buffer::empty(Rect::new(0, 0, 200, 24)));
+        app.session_manager.get_mut(&sid("s1")).unwrap().prompt = "é".repeat(40);
+        let area = Rect::new(0, 0, 200, 24);
+        let mut buf = Buffer::empty(area);
+        app.render(area, &mut buf);
+        let text = crate::tui::test_helpers::buffer_to_string(&buf);
+        assert!(text.contains(&format!("\"{}\"", "é".repeat(40))), "{text}");
+    }
+
+    #[tokio::test]
+    async fn dismissed_session_can_ask_for_attention_again() {
+        let mut app = make_app();
+        add_fake_session(&mut app, "s1");
+        app.handle_hook_event(make_hook("s1", HookEventName::Stop));
+        app.focus = Focus::Sidebar;
+        app.handle_key(KeyEvent::from(KeyCode::Char('d'))).await;
+        assert!(app.attention_queue.is_empty());
+        app.handle_hook_event(make_hook("s1", HookEventName::PermissionRequest));
+        assert_eq!(app.attention_queue.len(), 1);
     }
 }

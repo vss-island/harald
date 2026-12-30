@@ -34,8 +34,8 @@ pub fn map_key(key: KeyEvent) -> TmuxKey {
         KeyCode::Char(c) => {
             let mods = key.modifiers;
             match (mods.contains(KeyModifiers::CONTROL), mods.contains(KeyModifiers::SHIFT)) {
-                (true, true) => TmuxKey::Literal(format!("C-S-{}", c)),
-                (true, false) => TmuxKey::Literal(format!("C-{}", c)),
+                (true, true) => TmuxKey::Special(format!("C-S-{}", c)),
+                (true, false) => TmuxKey::Special(format!("C-{}", c)),
                 // Plain char or Shift+char — send the char as-is
                 // (uppercase is already encoded in `c` by crossterm for Shift+char)
                 _ => TmuxKey::Literal(c.to_string()),
@@ -105,18 +105,18 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_shift_char_maps_to_literal_c_s() {
+    fn ctrl_shift_char_maps_to_special_key() {
         assert_eq!(
             map_key(key(KeyCode::Char('a'), KeyModifiers::CONTROL | KeyModifiers::SHIFT)),
-            TmuxKey::Literal("C-S-a".to_string())
+            TmuxKey::Special("C-S-a".to_string())
         );
     }
 
     #[test]
-    fn ctrl_char_maps_to_literal_c() {
+    fn ctrl_char_maps_to_special_key() {
         assert_eq!(
             map_key(key(KeyCode::Char('c'), KeyModifiers::CONTROL)),
-            TmuxKey::Literal("C-c".to_string())
+            TmuxKey::Special("C-c".to_string())
         );
     }
 
