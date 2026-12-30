@@ -175,7 +175,7 @@ async fn kill_forces_a_program_that_ignores_signals() {
 async fn kill_stops_what_an_ended_program_left_running() {
     let dir = tempfile::tempdir().unwrap();
     // Ignores the polite signals, like something started with nohup.
-    let script = "(trap '' HUP TERM; exec sleep 60) & echo pid $!.; exit 3";
+    let script = "trap '' HUP TERM; sleep 60 & echo pid $!.; exit 3";
     let client = connect(&host(dir.path(), script), (40, 10));
     wait_until("exit", || client.state() == LinkState::Exited(3));
     let shown = text(&client);
