@@ -600,8 +600,8 @@ mod tests {
         sh(&wt, "git commit -q --allow-empty -m private");
         let plan = prepare(&wt, "t", Step::Push).await.unwrap();
         assert_eq!(plan.earlier_commits, ["private"]);
-        let remote = dir.path().join("remote.git");
-        assert_eq!(plan.target.unwrap(), format!("herald/x on {}", remote.display()));
+        let remote = sh(dir.path(), "git remote get-url origin");
+        assert_eq!(plan.target.unwrap(), format!("herald/x on {}", remote.trim()));
     }
 
     #[tokio::test]
