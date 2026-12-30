@@ -13,7 +13,15 @@ pub struct TmuxOutput {
 /// Run a tmux command on the blocking thread pool (safe from async context).
 async fn run_tmux(args: Vec<String>) -> Result<TmuxOutput> {
     tokio::task::spawn_blocking(move || {
-        let output = Command::new("tmux")
+        let mut command = Command::new("tmux");
+        if args.first().is_some_and(|a| a == "new-session") {
+            // This may start the tmux server, whose umask every pane inherits.
+            crate::with_user_umask(&mut command);
+        }
+        // Without -u and a UTF-8 locale, tmux replaces the tabs that separate
+        // fields with underscores, and running sessions are not found again.
+        let output = command
+            .arg("-u")
             .args(&args)
             .output()
             .context("failed to execute tmux")?;
@@ -82,6 +90,15 @@ pub async fn set_pane_option(pane_id: &str, key: &str, value: &str) -> Result<()
     Ok(())
 }
 
+pub async fn rename_window(pane_id: &str, name: &str) -> Result<()> {
+    // `--` keeps a name that starts with a dash from being read as an option.
+    let output = run_tmux(args(&["rename-window", "-t", pane_id, "--", name])).await?;
+    if !output.success {
+        anyhow::bail!("failed to rename the window of '{}': {}", pane_id, output.stderr);
+    }
+    Ok(())
+}
+
 pub async fn list_panes(session: &str, format: &str) -> Result<Vec<String>> {
     let output = run_tmux(args(&["list-panes", "-s", "-t", session, "-F", format])).await?;
     if !output.success {
@@ -144,6 +161,62 @@ pub async fn send_keys_literal(pane_id: &str, keys: &str) -> Result<()> {
     Ok(())
 }
 
+/// Paste text, telling the program that it is a paste if it asked for that.
+pub async fn paste(pane_id: &str, text: &str) -> Result<()> {
+    use tokio::io::AsyncWriteExt;
+    // An escape could end the paste early and pass the rest off as typed keys.
+    let text: String =
+        text.chars().filter(|&c| !c.is_control() || matches!(c, '\n' | '\r' | '\t')).collect();
+    let buffer = format!("herald-{}", uuid::Uuid::new_v4());
+    // Through standard input, because arguments have a size limit.
+    let mut load = tokio::process::Command::new("tmux")
+        .args(["load-buffer", "-b", &buffer, "-"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .context("failed to execute tmux")?;
+    let mut stdin = load.stdin.take().context("writing to tmux")?;
+    stdin.write_all(text.as_bytes()).await?;
+    drop(stdin);
+    if !load.wait().await?.success() {
+        anyhow::bail!("tmux could not store the text");
+    }
+    let output =
+        run_tmux(args(&["paste-buffer", "-p", "-d", "-b", &buffer, "-t", pane_id])).await?;
+    if !output.success {
+        let _ = run_tmux(args(&["delete-buffer", "-b", &buffer])).await;
+        anyhow::bail!("failed to paste into '{}': {}", pane_id, output.stderr);
+    }
+    Ok(())
+}
+
+/// Paste a prompt into a program, but not into the shell it was started from,
+/// which would run it.
+pub async fn paste_prompt(pane_id: &str, text: &str) -> Result<()> {
+    let format = "#{pane_current_command}";
+    let output = run_tmux(args(&["display-message", "-p", "-t", pane_id, format])).await?;
+    if !output.success {
+        anyhow::bail!("the session is gone");
+    }
+    if is_shell(&output.stdout) {
+        anyhow::bail!("the session has ended");
+    }
+    paste(pane_id, text).await
+}
+
+fn is_shell(command: &str) -> bool {
+    let command = command.trim_start_matches('-');
+    let own = std::env::var("SHELL").unwrap_or_default();
+    command.is_empty()
+        || own.rsplit('/').next() == Some(command)
+        || matches!(
+            command,
+            "sh" | "bash" | "zsh" | "fish" | "dash" | "ash" | "ksh" | "mksh" | "csh" | "tcsh"
+                | "nu" | "elvish" | "xonsh" | "pwsh"
+        )
+}
+
 /// Send a special key (Enter, Escape, etc.) to a pane.
 pub async fn send_special_key(pane_id: &str, key: &str) -> Result<()> {
     let output = run_tmux(args(&["send-keys", "-t", pane_id, key])).await?;
@@ -151,4 +224,19 @@ pub async fn send_special_key(pane_id: &str, key: &str) -> Result<()> {
         anyhow::bail!("failed to send key '{}' to '{}': {}", key, pane_id, output.stderr);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shells_are_recognized() {
+        for shell in ["sh", "-zsh", "bash", "fish", ""] {
+            assert!(is_shell(shell), "{shell}");
+        }
+        for program in ["claude", "node", "2.1.0"] {
+            assert!(!is_shell(program), "{program}");
+        }
+    }
 }

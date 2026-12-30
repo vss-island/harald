@@ -1,3 +1,4 @@
+use crate::host::screen::Screen;
 use ansi_to_tui::IntoText;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -39,17 +40,43 @@ impl MainArea {
     }
 }
 
+fn pane_block(title: &str, scroll_offset: usize) -> Block<'static> {
+    let title = if scroll_offset > 0 {
+        format!(" {} [+{} lines] ", title, scroll_offset)
+    } else {
+        format!(" {} ", title)
+    };
+    Block::default()
+        .title(title)
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::DarkGray))
+}
+
+/// The part of the main area left inside its border.
+pub fn inner_area(area: Rect) -> Rect {
+    pane_block("", 0).inner(area)
+}
+
+/// Main area showing a session that Herald hosts itself.
+pub struct HostedArea<'a> {
+    screen: &'a mut Screen,
+    title: &'a str,
+}
+
+impl<'a> HostedArea<'a> {
+    pub fn new(screen: &'a mut Screen, title: &'a str) -> Self {
+        Self { screen, title }
+    }
+
+    pub fn render(self, area: Rect, buf: &mut Buffer) {
+        Widget::render(pane_block(self.title, self.screen.scroll_offset()), area, buf);
+        self.screen.render(inner_area(area), buf);
+    }
+}
+
 impl Widget for MainArea {
     fn render(self, area: Rect, buf: &mut Buffer) {
-        let title = if self.scroll_offset > 0 {
-            format!(" {} [+{} lines] ", self.title, self.scroll_offset)
-        } else {
-            format!(" {} ", self.title)
-        };
-        let block = Block::default()
-            .title(title)
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(Color::DarkGray));
+        let block = pane_block(&self.title, self.scroll_offset as usize);
 
         let Some(content) = self.captured_content else {
             let inner = block.inner(area);

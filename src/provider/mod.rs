@@ -19,14 +19,10 @@ pub struct HookSetupContext<'a> {
 pub struct LaunchCommand {
     /// The shell command string to send to the tmux pane.
     pub command: String,
-    /// How to deliver the initial prompt to the provider.
-    pub prompt_delivery: PromptDelivery,
-}
-
-/// How the initial prompt is delivered to the provider after launch.
-pub enum PromptDelivery {
-    /// Type the prompt as keystrokes after a delay (Claude Code model).
-    TypeAfterDelay { delay_secs: u64 },
+    /// Program and arguments for a session Herald hosts itself. Run directly,
+    /// without a shell.
+    pub program: String,
+    pub args: Vec<String>,
 }
 
 /// Abstraction over AI coding agent providers (Claude Code, Codex, etc.).
@@ -40,8 +36,8 @@ pub trait Provider: Send + Sync {
     /// Short identifier for config/serialization (e.g., "claude-code").
     fn id(&self) -> &str;
 
-    /// Generate the shell command to launch this provider in a tmux pane.
-    fn launch_command(&self, working_dir: &Path, prompt: &str) -> Result<LaunchCommand>;
+    /// How to start this provider, with the hooks that were installed.
+    fn launch_command(&self, ctx: &HookSetupContext) -> LaunchCommand;
 
     /// Write/install hook configuration so the provider sends events
     /// to Herald's Unix socket. Blocking filesystem I/O.

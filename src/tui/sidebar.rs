@@ -1,8 +1,9 @@
 use ratatui::buffer::Buffer;
-use ratatui::layout::Rect;
+use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem, Widget};
+use unicode_width::UnicodeWidthStr;
 
 use crate::session::model::{AttentionReason, Session, SessionStatus};
 
@@ -19,6 +20,33 @@ pub struct Sidebar<'a> {
     active_session_id: Option<&'a str>,
     selected_index: usize,
     has_focus: bool,
+    groups: &'a [ProjectGroup],
+    button: Option<(&'a str, &'a str)>,
+}
+
+/// The heading of a project, with its sessions below it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectGroup {
+    pub name: String,
+    /// How to start a session there, drawn at the end of the heading.
+    pub action: String,
+    /// New sessions go here.
+    pub current: bool,
+    pub sessions: usize,
+}
+
+/// Something in the sidebar that can be clicked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SidebarTarget {
+    Session(usize),
+    Group(usize),
+    Button,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Row {
+    Group(usize),
+    Session(usize),
 }
 
 impl<'a> Sidebar<'a> {
@@ -33,7 +61,62 @@ impl<'a> Sidebar<'a> {
             active_session_id,
             selected_index,
             has_focus,
+            groups: &[],
+            button: None,
         }
+    }
+
+    /// Show the sessions under headings. They must be in the order of these.
+    pub fn groups(mut self, groups: &'a [ProjectGroup]) -> Self {
+        self.groups = groups;
+        self
+    }
+
+    /// Show a button below the sessions, with its key.
+    pub fn button(mut self, label: &'a str, key: &'a str) -> Self {
+        self.button = Some((label, key));
+        self
+    }
+
+    /// The area for sessions and the one for the button.
+    fn split_rows(&self, area: Rect) -> (Rect, Rect) {
+        let inner = Block::default().borders(Borders::ALL).inner(area);
+        // Sessions matter more if there is no room for both.
+        let height = (self.button.is_some() && inner.height > 3) as u16;
+        let list = Rect { height: inner.height - height, ..inner };
+        (list, Rect { y: list.bottom(), height, ..inner })
+    }
+
+    /// The rows to draw in the list, with the selected session in sight.
+    fn visible_rows(&self, list: Rect) -> Vec<Row> {
+        let mut rows = Vec::new();
+        let mut next = 0;
+        for (i, group) in self.groups.iter().enumerate() {
+            rows.push(Row::Group(i));
+            rows.extend((next..next + group.sessions).map(Row::Session));
+            next += group.sessions;
+        }
+        rows.extend((next..self.sessions.len()).map(Row::Session));
+        let height = list.height as usize;
+        let selected = rows.iter().position(|r| *r == Row::Session(self.selected_index));
+        // Projects without sessions come last. Show them if there is room.
+        let first = selected.map_or(0, |i| (i + 1).saturating_sub(height));
+        rows.into_iter().skip(first).take(height).collect()
+    }
+
+    /// What is at a position on the screen.
+    pub fn target_at(&self, area: Rect, at: Position) -> Option<SidebarTarget> {
+        let (list, button) = self.split_rows(area);
+        if button.contains(at) {
+            return Some(SidebarTarget::Button);
+        }
+        if !list.contains(at) {
+            return None;
+        }
+        self.visible_rows(list).get((at.y - list.y) as usize).map(|row| match *row {
+            Row::Group(i) => SidebarTarget::Group(i),
+            Row::Session(i) => SidebarTarget::Session(i),
+        })
     }
 }
 
@@ -61,11 +144,19 @@ impl<'a> Widget for Sidebar<'a> {
             .borders(Borders::ALL)
             .border_style(Style::default().fg(border_color));
 
+        let (list_area, button_area) = self.split_rows(area);
+        Widget::render(block, area, buf);
+
+        let indent = if self.groups.is_empty() { "" } else { " " };
         let items: Vec<ListItem> = self
-            .sessions
-            .iter()
-            .enumerate()
-            .map(|(i, session)| {
+            .visible_rows(list_area)
+            .into_iter()
+            .map(|row| {
+                let i = match row {
+                    Row::Group(i) => return ListItem::new(self.heading(i, list_area.width)),
+                    Row::Session(i) => i,
+                };
+                let session = self.sessions[i];
                 let is_active = self
                     .active_session_id
                     .is_some_and(|id| id == session.id.as_str());
@@ -148,6 +239,7 @@ impl<'a> Widget for Sidebar<'a> {
                 };
 
                 let line = Line::from(vec![
+                    Span::styled(indent, pad_style),
                     Span::styled(active_marker, marker_style),
                     Span::styled(format!("{} ", indicator), indicator_style),
                     Span::styled(&session.nickname, name_style),
@@ -159,9 +251,46 @@ impl<'a> Widget for Sidebar<'a> {
             })
             .collect();
 
-        let list = List::new(items).block(block);
-        Widget::render(list, area, buf);
+        Widget::render(List::new(items), list_area, buf);
+
+        if let Some((label, key)) = self.button.filter(|_| !button_area.is_empty()) {
+            let style = Style::default().fg(CYAN);
+            Widget::render(spread(label, style, key, button_area.width), button_area, buf);
+        }
     }
+}
+
+impl Sidebar<'_> {
+    fn heading(&self, index: usize, width: u16) -> Line<'static> {
+        let group = &self.groups[index];
+        let color = if group.current { CYAN } else { Color::Gray };
+        let style = Style::default().fg(color).add_modifier(Modifier::BOLD);
+        spread(&group.name, style, &group.action, width)
+    }
+}
+
+/// A line with a label on the left and something short on the right. A long
+/// label is cut off.
+fn spread(label: &str, style: Style, end: &str, width: u16) -> Line<'static> {
+    // Folder names may hold control characters.
+    let label: String = label.chars().filter(|c| !c.is_control()).collect();
+    let room = (width as usize).saturating_sub(end.width() + 3);
+    let mut shown = String::new();
+    for c in label.chars() {
+        shown.push(c);
+        // Not the sum of the characters: some change the width of others.
+        if shown.width() > room {
+            shown.pop();
+            break;
+        }
+    }
+    let gap = " ".repeat(room - shown.width() + 1);
+    Line::from(vec![
+        Span::raw(" "),
+        Span::styled(shown, style),
+        Span::raw(gap),
+        Span::styled(end.to_string(), Style::default().fg(DIM)),
+    ])
 }
 
 fn session_style(status: &SessionStatus) -> (&'static str, Color) {
@@ -227,6 +356,53 @@ mod tests {
         let widget = Sidebar::new(&sessions, Some("s1"), 0, false);
         let output = render_to_string(widget, 30, 10);
         insta::assert_snapshot!(output);
+    }
+
+    #[test]
+    fn projects_and_sessions_can_be_clicked() {
+        let sessions: Vec<Session> =
+            (0..5).map(|i| running_session(&format!("s{i}"), &format!("session-{i}"))).collect();
+        let sessions: Vec<&Session> = sessions.iter().collect();
+        let group = |name: &str, action: &str, sessions| ProjectGroup {
+            name: name.into(),
+            action: action.into(),
+            current: action.ends_with('n'),
+            sessions,
+        };
+        let groups = [
+            group("website", "+", 3),
+            group("a-project-with-a-very-long-name", "+ worktree n", 2),
+            group("日本語のとても長いフォルダの名前です", "+", 0),
+        ];
+        let widget = |selected| {
+            Sidebar::new(&sessions, None, selected, true).groups(&groups).button("Other…", "N")
+        };
+        insta::assert_snapshot!(render_to_string(widget(0), 30, 12));
+
+        let click = |selected, height, y| {
+            widget(selected).target_at(Rect::new(0, 0, 30, height), Position::new(5, y))
+        };
+        assert_eq!(click(0, 12, 0), None);
+        assert_eq!(click(0, 12, 1), Some(SidebarTarget::Group(0)));
+        assert_eq!(click(0, 12, 4), Some(SidebarTarget::Session(2)));
+        assert_eq!(click(0, 12, 5), Some(SidebarTarget::Group(1)));
+        assert_eq!(click(0, 12, 6), Some(SidebarTarget::Session(3)));
+        assert_eq!(click(0, 12, 8), Some(SidebarTarget::Group(2)));
+        assert_eq!(click(0, 12, 9), None);
+        assert_eq!(click(0, 12, 10), Some(SidebarTarget::Button));
+        assert_eq!(click(0, 12, 11), None);
+        // Scrolled so that the last session is in sight.
+        assert_eq!(click(4, 7, 4), Some(SidebarTarget::Session(4)));
+        assert_eq!(click(4, 7, 2), Some(SidebarTarget::Group(1)));
+    }
+
+    #[test]
+    fn headings_with_emoji_fit_any_width() {
+        for name in ["❤️", "a❤️b❤️", "👨‍👩‍👧 family"] {
+            for width in 8..30 {
+                assert_eq!(spread(name, Style::default(), "+ n", width).width(), width as usize - 1);
+            }
+        }
     }
 
     #[test]

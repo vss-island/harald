@@ -3,10 +3,10 @@ source: src/app.rs
 expression: output
 ---
 ┌ test — /tmp — 0s — "prompt" ─────────────────────────┐┌ Sessions (2) ────────┐
-│                                                      ││▸◐ test [running]     │
-│                                                      ││ ● test [needs input] │
-│                                                      ││                      │
-│                                                      ││                      │
+│                                                      ││ tmp                + │
+│                                                      ││ ▸◐ test [running]    │
+│                                                      ││  ● test [needs input]│
+│                                                      ││ herald           + n │
 │                                                      ││                      │
 │                                                      ││                      │
 │                                                      ││                      │
@@ -24,5 +24,5 @@ expression: output
 │                                                      ││                      │
 │                                                      ││                      │
 │                                                      ││                      │
-└──────────────────────────────────────────────────────┘│                      │
+└──────────────────────────────────────────────────────┘│ + Other project…   N │
  herald  SIDEBAR  | 2 sessions | all clear | q:quit n:ne└──────────────────────┘

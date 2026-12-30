@@ -11,6 +11,40 @@ pub struct ConfigFile {
     pub keys: KeysSection,
     #[serde(default)]
     pub providers: ProvidersConfig,
+    #[serde(default)]
+    pub sessions: SessionsConfig,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct SessionsConfig {
+    #[serde(default)]
+    pub backend: BackendKind,
+}
+
+/// What runs new sessions.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BackendKind {
+    #[default]
+    Tmux,
+    /// A background Herald process per session, without tmux.
+    Native,
+}
+
+impl BackendKind {
+    /// Apply the `HERALD_BACKEND` environment variable, which wins over the
+    /// config file.
+    pub fn with_override(self, value: Option<&str>) -> Self {
+        match value {
+            Some("native") => Self::Native,
+            Some("tmux") => Self::Tmux,
+            None | Some("") => self,
+            Some(other) => {
+                tracing::warn!("unknown HERALD_BACKEND '{}', ignoring it", other);
+                self
+            }
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -28,24 +62,29 @@ pub struct KeysSection {
     pub main_area: MainAreaSection,
     #[serde(default)]
     pub dialog: DialogSection,
+    #[serde(default)]
+    pub diff: DiffSection,
 }
 
 #[derive(Debug, Default, Deserialize)]
 pub struct SidebarSection {
     pub quit: Option<OneOrMany>,
     pub new_session: Option<OneOrMany>,
+    pub new_session_in: Option<OneOrMany>,
     pub move_down: Option<OneOrMany>,
     pub move_up: Option<OneOrMany>,
     pub select_session: Option<OneOrMany>,
     pub switch_to_main: Option<OneOrMany>,
     pub dismiss: Option<OneOrMany>,
     pub kill_session: Option<OneOrMany>,
+    pub view_diff: Option<OneOrMany>,
     pub force_quit: Option<OneOrMany>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 pub struct MainAreaSection {
     pub return_to_sidebar: Option<OneOrMany>,
+    pub insert_comments: Option<OneOrMany>,
     pub scroll_up: Option<OneOrMany>,
     pub scroll_down: Option<OneOrMany>,
 }
@@ -55,6 +94,24 @@ pub struct DialogSection {
     pub close: Option<OneOrMany>,
     pub next_field: Option<OneOrMany>,
     pub submit: Option<OneOrMany>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct DiffSection {
+    pub close: Option<OneOrMany>,
+    pub move_down: Option<OneOrMany>,
+    pub move_up: Option<OneOrMany>,
+    pub page_down: Option<OneOrMany>,
+    pub page_up: Option<OneOrMany>,
+    pub next_file: Option<OneOrMany>,
+    pub previous_file: Option<OneOrMany>,
+    pub first_line: Option<OneOrMany>,
+    pub last_line: Option<OneOrMany>,
+    pub switch_scope: Option<OneOrMany>,
+    pub refresh: Option<OneOrMany>,
+    pub comment: Option<OneOrMany>,
+    pub send_comments: Option<OneOrMany>,
+    pub publish: Option<OneOrMany>,
 }
 
 /// Accepts either a single string or an array of strings in TOML.
@@ -81,24 +138,30 @@ pub struct KeyBindings {
     pub sidebar: SidebarKeys,
     pub main_area: MainAreaKeys,
     pub dialog: DialogKeys,
+    pub diff: DiffKeys,
 }
 
 #[derive(Debug, Clone)]
 pub struct SidebarKeys {
     pub quit: Vec<KeyEvent>,
     pub new_session: Vec<KeyEvent>,
+    /// Choose the project and other options first.
+    pub new_session_in: Vec<KeyEvent>,
     pub move_down: Vec<KeyEvent>,
     pub move_up: Vec<KeyEvent>,
     pub select_session: Vec<KeyEvent>,
     pub switch_to_main: Vec<KeyEvent>,
     pub dismiss: Vec<KeyEvent>,
     pub kill_session: Vec<KeyEvent>,
+    pub view_diff: Vec<KeyEvent>,
     pub force_quit: Vec<KeyEvent>,
 }
 
 #[derive(Debug, Clone)]
 pub struct MainAreaKeys {
     pub return_to_sidebar: Vec<KeyEvent>,
+    /// Only taken from the session while there are comments for it.
+    pub insert_comments: Vec<KeyEvent>,
     pub scroll_up: Vec<KeyEvent>,
     pub scroll_down: Vec<KeyEvent>,
 }
@@ -110,6 +173,24 @@ pub struct DialogKeys {
     pub submit: Vec<KeyEvent>,
 }
 
+#[derive(Debug, Clone)]
+pub struct DiffKeys {
+    pub close: Vec<KeyEvent>,
+    pub move_down: Vec<KeyEvent>,
+    pub move_up: Vec<KeyEvent>,
+    pub page_down: Vec<KeyEvent>,
+    pub page_up: Vec<KeyEvent>,
+    pub next_file: Vec<KeyEvent>,
+    pub previous_file: Vec<KeyEvent>,
+    pub first_line: Vec<KeyEvent>,
+    pub last_line: Vec<KeyEvent>,
+    pub switch_scope: Vec<KeyEvent>,
+    pub refresh: Vec<KeyEvent>,
+    pub comment: Vec<KeyEvent>,
+    pub send_comments: Vec<KeyEvent>,
+    pub publish: Vec<KeyEvent>,
+}
+
 // ── Defaults (match current hardcoded behavior) ─────────────────────
 
 impl Default for SidebarKeys {
@@ -117,6 +198,7 @@ impl Default for SidebarKeys {
         Self {
             quit: vec![KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE)],
             new_session: vec![KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE)],
+            new_session_in: vec![KeyEvent::from(KeyCode::Char('N'))],
             move_down: vec![
                 KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
                 KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
@@ -132,6 +214,7 @@ impl Default for SidebarKeys {
                 KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
                 KeyEvent::new(KeyCode::Delete, KeyModifiers::NONE),
             ],
+            view_diff: vec![KeyEvent::from(KeyCode::Char('v'))],
             force_quit: vec![KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)],
         }
     }
@@ -144,6 +227,7 @@ impl Default for MainAreaKeys {
                 KeyCode::Char('g'),
                 KeyModifiers::CONTROL,
             )],
+            insert_comments: vec![KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL)],
             scroll_up: vec![
                 KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE),
                 KeyEvent::new(KeyCode::PageUp, KeyModifiers::SHIFT),
@@ -162,6 +246,28 @@ impl Default for DialogKeys {
             close: vec![KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)],
             next_field: vec![KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)],
             submit: vec![KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)],
+        }
+    }
+}
+
+impl Default for DiffKeys {
+    fn default() -> Self {
+        let keys = |codes: &[KeyCode]| codes.iter().map(|&c| KeyEvent::from(c)).collect();
+        Self {
+            close: keys(&[KeyCode::Esc, KeyCode::Char('q'), KeyCode::Char('v')]),
+            move_down: keys(&[KeyCode::Char('j'), KeyCode::Down]),
+            move_up: keys(&[KeyCode::Char('k'), KeyCode::Up]),
+            page_down: keys(&[KeyCode::PageDown, KeyCode::Char(' ')]),
+            page_up: keys(&[KeyCode::PageUp]),
+            next_file: keys(&[KeyCode::Char('n')]),
+            previous_file: keys(&[KeyCode::Char('p')]),
+            first_line: keys(&[KeyCode::Char('g'), KeyCode::Home]),
+            last_line: keys(&[KeyCode::Char('G'), KeyCode::End]),
+            switch_scope: keys(&[KeyCode::Tab]),
+            refresh: keys(&[KeyCode::Char('r')]),
+            comment: keys(&[KeyCode::Char('c')]),
+            send_comments: keys(&[KeyCode::Char('s')]),
+            publish: keys(&[KeyCode::Char('P')]),
         }
     }
 }
@@ -285,23 +391,23 @@ fn resolve(field: Option<OneOrMany>, defaults: Vec<KeyEvent>) -> Vec<KeyEvent> {
 }
 
 /// Load full configuration from a TOML file, falling back to defaults.
-pub fn load_config(path: &Path) -> (KeyBindings, ProvidersConfig) {
+pub fn load_config(path: &Path) -> (KeyBindings, ProvidersConfig, SessionsConfig) {
     let content = match std::fs::read_to_string(path) {
         Ok(c) => c,
-        Err(_) => return (KeyBindings::default(), ProvidersConfig::default()),
+        Err(_) => return Default::default(),
     };
 
     let config: ConfigFile = match toml::from_str(&content) {
         Ok(c) => c,
         Err(e) => {
             tracing::warn!("failed to parse {}: {}", path.display(), e);
-            return (KeyBindings::default(), ProvidersConfig::default());
+            return Default::default();
         }
     };
 
     let providers = config.providers;
     let keybindings = resolve_keybindings(config.keys);
-    (keybindings, providers)
+    (keybindings, providers, config.sessions)
 }
 
 /// Load keybindings from a TOML file, falling back to defaults.
@@ -315,23 +421,30 @@ fn resolve_keybindings(keys: KeysSection) -> KeyBindings {
     let sb = keys.sidebar;
     let ma = keys.main_area;
     let dl = keys.dialog;
+    let df = keys.diff;
 
     KeyBindings {
         sidebar: SidebarKeys {
             quit: resolve(sb.quit, defaults.sidebar.quit),
             new_session: resolve(sb.new_session, defaults.sidebar.new_session),
+            new_session_in: resolve(sb.new_session_in, defaults.sidebar.new_session_in),
             move_down: resolve(sb.move_down, defaults.sidebar.move_down),
             move_up: resolve(sb.move_up, defaults.sidebar.move_up),
             select_session: resolve(sb.select_session, defaults.sidebar.select_session),
             switch_to_main: resolve(sb.switch_to_main, defaults.sidebar.switch_to_main),
             dismiss: resolve(sb.dismiss, defaults.sidebar.dismiss),
             kill_session: resolve(sb.kill_session, defaults.sidebar.kill_session),
+            view_diff: resolve(sb.view_diff, defaults.sidebar.view_diff),
             force_quit: resolve(sb.force_quit, defaults.sidebar.force_quit),
         },
         main_area: MainAreaKeys {
             return_to_sidebar: resolve(
                 ma.return_to_sidebar,
                 defaults.main_area.return_to_sidebar,
+            ),
+            insert_comments: resolve(
+                ma.insert_comments,
+                defaults.main_area.insert_comments,
             ),
             scroll_up: resolve(ma.scroll_up, defaults.main_area.scroll_up),
             scroll_down: resolve(ma.scroll_down, defaults.main_area.scroll_down),
@@ -340,6 +453,22 @@ fn resolve_keybindings(keys: KeysSection) -> KeyBindings {
             close: resolve(dl.close, defaults.dialog.close),
             next_field: resolve(dl.next_field, defaults.dialog.next_field),
             submit: resolve(dl.submit, defaults.dialog.submit),
+        },
+        diff: DiffKeys {
+            close: resolve(df.close, defaults.diff.close),
+            move_down: resolve(df.move_down, defaults.diff.move_down),
+            move_up: resolve(df.move_up, defaults.diff.move_up),
+            page_down: resolve(df.page_down, defaults.diff.page_down),
+            page_up: resolve(df.page_up, defaults.diff.page_up),
+            next_file: resolve(df.next_file, defaults.diff.next_file),
+            previous_file: resolve(df.previous_file, defaults.diff.previous_file),
+            first_line: resolve(df.first_line, defaults.diff.first_line),
+            last_line: resolve(df.last_line, defaults.diff.last_line),
+            switch_scope: resolve(df.switch_scope, defaults.diff.switch_scope),
+            refresh: resolve(df.refresh, defaults.diff.refresh),
+            comment: resolve(df.comment, defaults.diff.comment),
+            send_comments: resolve(df.send_comments, defaults.diff.send_comments),
+            publish: resolve(df.publish, defaults.diff.publish),
         },
     }
 }
@@ -567,5 +696,18 @@ mod tests {
         std::fs::write(&path, "this is not valid toml {{{{").unwrap();
         let kb = load(&path);
         assert_eq!(kb.sidebar.quit[0].code, KeyCode::Char('q'));
+    }
+
+    #[test]
+    fn backend_defaults_to_tmux_and_can_be_changed() {
+        let parse = |s: &str| toml::from_str::<ConfigFile>(s).unwrap().sessions.backend;
+        assert_eq!(parse(""), BackendKind::Tmux);
+        assert_eq!(parse("[sessions]\nbackend = \"native\""), BackendKind::Native);
+
+        let tmux = BackendKind::Tmux;
+        assert_eq!(tmux.with_override(None), BackendKind::Tmux);
+        assert_eq!(tmux.with_override(Some("native")), BackendKind::Native);
+        assert_eq!(BackendKind::Native.with_override(Some("tmux")), BackendKind::Tmux);
+        assert_eq!(BackendKind::Native.with_override(Some("typo")), BackendKind::Native);
     }
 }

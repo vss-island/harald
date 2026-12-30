@@ -16,6 +16,8 @@ pub enum SessionEvent {
     UserDismiss,
     /// User killed the session.
     UserKill,
+    /// The session's program ended, or its host process is gone.
+    ProcessExited,
 }
 
 /// Pure transition function: the single source of truth for session state changes.
@@ -27,7 +29,7 @@ pub fn transition(current: &SessionStatus, event: &SessionEvent) -> Option<Sessi
             hook_transition(current, name, tool_name.as_deref(), tool_use_id.clone())
         }
         SessionEvent::UserDismiss => dismiss_transition(current),
-        SessionEvent::UserKill => Some(SessionStatus::Stopped),
+        SessionEvent::UserKill | SessionEvent::ProcessExited => Some(SessionStatus::Stopped),
     }
 }
 

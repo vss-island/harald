@@ -15,6 +15,32 @@ pub struct HookEvent {
     pub tool_input: Option<serde_json::Value>,
     #[serde(default)]
     pub cwd: Option<String>,
+    /// Only on `Notification` events.
+    #[serde(default)]
+    pub notification_type: Option<String>,
+    /// What the user wrote, only on `UserPromptSubmit` events.
+    #[serde(default)]
+    pub prompt: Option<String>,
+}
+
+impl HookEvent {
+    /// A notification that the session waits for an answer. Usually a reminder
+    /// of a `PermissionRequest`, but some prompts are only announced this way.
+    pub fn asks_for_input(&self) -> bool {
+        self.hook_event_name == HookEventName::Notification
+            && matches!(
+                self.notification_type.as_deref(),
+                Some("permission_prompt" | "elicitation_dialog" | "elicitation_url_dialog"
+                    | "agent_needs_input")
+            )
+    }
+
+    /// A notification that the session has nothing to do. Unlike others, it
+    /// does not mean that work goes on.
+    pub fn is_idle_reminder(&self) -> bool {
+        self.hook_event_name == HookEventName::Notification
+            && self.notification_type.as_deref() == Some("idle_prompt")
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq, Hash)]

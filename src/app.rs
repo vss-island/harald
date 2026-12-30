@@ -1,26 +1,40 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{KeyCode, KeyEvent, MouseEvent, MouseEventKind};
+use anyhow::Context;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::buffer::Buffer;
-use ratatui::layout::Rect;
+use ratatui::layout::{Position, Rect};
 use ratatui::widgets::Widget;
 use tokio::sync::mpsc;
 
-use crate::config::{self, DialogKeys, KeyBindings, SidebarKeys};
+use crate::config::{self, DialogKeys, DiffKeys, KeyBindings, SidebarKeys};
+use crate::diff::comment::{self, Comment};
+use crate::diff::load::{self, LoadedDiff};
+use crate::diff::publish;
+use crate::diff::view::{DiffView, Move};
 use crate::events::queue::AttentionQueue;
-use crate::events::types::HookEvent;
+use crate::events::types::{HookEvent, HookEventName};
 use crate::input::batcher::KeyBatcher;
+use crate::host::client::{HostClient, LinkState};
+use crate::input::term_keys;
 use crate::input::tmux_keys::{self, TmuxKey};
+use crate::projects::{self, resolve_dir, Projects};
 use crate::provider::registry::ProviderRegistry;
 use crate::session::manager::SessionManager;
-use crate::session::model::SessionId;
+use crate::session::model::{SessionId, SessionStatus};
 use crate::session::state_machine::{self, SessionEvent};
-use crate::tui::dialogs::NewSessionDialog;
+use crate::tui::dialogs::{DialogField, DialogKeyLabels, DialogTarget, NewSessionDialog, TextInput};
 use crate::tui::layout;
-use crate::tui::main_area::MainArea;
-use crate::tui::sidebar::Sidebar;
+use crate::tui::main_area::{HostedArea, MainArea};
+use crate::tui::publish::{Progress, PublishDialog};
+use crate::tui::sidebar::{ProjectGroup, Sidebar, SidebarTarget};
+use crate::tui::status_bar::StatusBar;
+
+/// How long the user stops typing before keys count as commands again.
+const TYPING_PAUSE: Duration = Duration::from_secs(1);
 
 /// Which part of the UI has keyboard focus.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -28,6 +42,8 @@ pub enum Focus {
     Sidebar,
     MainArea,
     Dialog,
+    /// The changes of a session, drawn over the main area.
+    Diff,
 }
 
 /// Resolved sidebar key action.
@@ -35,12 +51,14 @@ pub enum Focus {
 enum SidebarAction {
     Quit,
     NewSession,
+    NewSessionIn,
     MoveDown,
     MoveUp,
     SelectSession,
     SwitchToMain,
     Dismiss,
     KillSession,
+    ViewDiff,
 }
 
 fn resolve_sidebar_action(key: &KeyEvent, kb: &SidebarKeys) -> Option<SidebarAction> {
@@ -48,16 +66,73 @@ fn resolve_sidebar_action(key: &KeyEvent, kb: &SidebarKeys) -> Option<SidebarAct
         (&kb.force_quit, SidebarAction::Quit),
         (&kb.quit, SidebarAction::Quit),
         (&kb.new_session, SidebarAction::NewSession),
+        (&kb.new_session_in, SidebarAction::NewSessionIn),
         (&kb.move_down, SidebarAction::MoveDown),
         (&kb.move_up, SidebarAction::MoveUp),
         (&kb.select_session, SidebarAction::SelectSession),
         (&kb.switch_to_main, SidebarAction::SwitchToMain),
         (&kb.dismiss, SidebarAction::Dismiss),
         (&kb.kill_session, SidebarAction::KillSession),
+        (&kb.view_diff, SidebarAction::ViewDiff),
     ];
     bindings.iter()
         .find(|(keys, _)| config::key_matches(key, keys))
         .map(|(_, action)| *action)
+}
+
+/// Resolved diff view key action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DiffAction {
+    Close,
+    Move(Move),
+    SwitchScope,
+    Refresh,
+    Comment,
+    SendComments,
+    Publish,
+}
+
+fn resolve_diff_action(key: &KeyEvent, dk: &DiffKeys) -> Option<DiffAction> {
+    let bindings: &[(&[KeyEvent], DiffAction)] = &[
+        (&dk.close, DiffAction::Close),
+        (&dk.move_down, DiffAction::Move(Move::Lines(1))),
+        (&dk.move_up, DiffAction::Move(Move::Lines(-1))),
+        (&dk.page_down, DiffAction::Move(Move::Pages(1))),
+        (&dk.page_up, DiffAction::Move(Move::Pages(-1))),
+        (&dk.next_file, DiffAction::Move(Move::NextFile)),
+        (&dk.previous_file, DiffAction::Move(Move::PreviousFile)),
+        (&dk.first_line, DiffAction::Move(Move::Start)),
+        (&dk.last_line, DiffAction::Move(Move::End)),
+        (&dk.switch_scope, DiffAction::SwitchScope),
+        (&dk.refresh, DiffAction::Refresh),
+        (&dk.comment, DiffAction::Comment),
+        (&dk.send_comments, DiffAction::SendComments),
+        (&dk.publish, DiffAction::Publish),
+    ];
+    bindings.iter()
+        .find(|(keys, _)| config::key_matches(key, keys))
+        .map(|(_, action)| *action)
+}
+
+/// A session to start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Launch {
+    project: PathBuf,
+    provider_id: String,
+    worktree: bool,
+    /// `None` to name it after its first message.
+    name: Option<String>,
+}
+
+/// What clicking a hint in the status bar does.
+#[derive(Debug, Clone, Copy)]
+enum HintAction {
+    /// The same as the key, whatever has the focus.
+    Sidebar(KeyEvent),
+    MainArea(KeyEvent),
+    Diff(KeyEvent),
+    /// Only the key does it, because a click is easily misplaced.
+    KeyOnly,
 }
 
 /// Resolved dialog key action.
@@ -65,14 +140,14 @@ fn resolve_sidebar_action(key: &KeyEvent, kb: &SidebarKeys) -> Option<SidebarAct
 enum DialogAction {
     Close,
     NextFieldOrComplete,
-    SubmitOrAdvance,
+    Submit,
 }
 
 fn resolve_dialog_action(key: &KeyEvent, dk: &DialogKeys) -> Option<DialogAction> {
     let bindings: &[(&[KeyEvent], DialogAction)] = &[
         (&dk.close, DialogAction::Close),
         (&dk.next_field, DialogAction::NextFieldOrComplete),
-        (&dk.submit, DialogAction::SubmitOrAdvance),
+        (&dk.submit, DialogAction::Submit),
     ];
     bindings.iter()
         .find(|(keys, _)| config::key_matches(key, keys))
@@ -87,6 +162,22 @@ pub struct App {
     pub focus: Focus,
     pub sidebar_index: usize,
     pub dialog: NewSessionDialog,
+    /// Where the focus was before the dialog opened.
+    focus_before_dialog: Focus,
+    /// Folders that sessions were started in.
+    projects: Projects,
+    /// Where the next session starts: the project of the last session the user
+    /// opened, or at first the folder Herald was started in.
+    project: PathBuf,
+    /// Session to start, once the screen says so (processed in the event loop)
+    pending_launch: Option<Launch>,
+    /// Open while the focus is `Focus::Diff`.
+    diff: Option<DiffView>,
+    /// Drawn over the diff view.
+    publish: Option<PublishDialog>,
+    publish_runs: u64,
+    /// Comments that were not sent before their diff view was closed.
+    unsent_comments: HashMap<SessionId, Vec<Comment>>,
     pub last_keypress: Instant,
     pub should_quit: bool,
     pub runtime_dir: PathBuf,
@@ -94,15 +185,30 @@ pub struct App {
     pub captured_content: Option<String>,
     /// Session ID pending kill (processed async in the event loop)
     pub pending_kill: Option<SessionId>,
+    /// A session to kill once the user agrees to lose its worktree.
+    confirming_kill: Option<SessionId>,
+    /// When the user last typed after a session failed to start. What they type
+    /// is meant for that session, so it must not work as commands here.
+    typing_ahead: Option<Instant>,
+    /// Shown in the status bar until the next key press.
+    error: Option<String>,
     /// Channel for sending events into the main loop (used to spawn hook listeners)
     pub event_tx: Option<mpsc::UnboundedSender<crate::AppEvent>>,
     /// Receiver end — moved into the run_loop
     pub event_rx: mpsc::UnboundedReceiver<crate::AppEvent>,
     /// Batches literal keystrokes to reduce tmux process spawns.
     pub key_batcher: KeyBatcher,
+    /// The last input sent to tmux. The next one waits for it.
+    tmux_input: Option<tokio::task::JoinHandle<()>>,
     pub keybindings: KeyBindings,
     /// Lines scrolled back from the bottom (0 = live view)
     pub scroll_offset: u16,
+    /// Where the active session is drawn, without its border.
+    pane_area: Rect,
+    /// The whole terminal.
+    screen_area: Rect,
+    /// The active session was told that the mouse button is down.
+    mouse_held: bool,
     idle_threshold: Duration,
 }
 
@@ -122,26 +228,42 @@ impl App {
             focus: Focus::Sidebar,
             sidebar_index: 0,
             dialog: NewSessionDialog::default(),
+            focus_before_dialog: Focus::Sidebar,
+            projects: Projects::default(),
+            project: std::env::current_dir().unwrap_or_default(),
+            pending_launch: None,
+            typing_ahead: None,
+            diff: None,
+            publish: None,
+            publish_runs: 0,
+            unsent_comments: HashMap::new(),
             last_keypress: Instant::now(),
             should_quit: false,
             runtime_dir,
             captured_content: None,
             pending_kill: None,
+            confirming_kill: None,
+            error: None,
             event_tx: None,
             event_rx: rx,
             key_batcher: KeyBatcher::new(),
+            tmux_input: None,
             keybindings,
             scroll_offset: 0,
+            pane_area: Rect::default(),
+            screen_area: Rect::default(),
+            mouse_held: false,
             idle_threshold: Duration::from_secs(3),
         }
     }
 
     /// Process a hook event from a provider session.
-    pub fn handle_hook_event(&mut self, event: HookEvent) {
+    pub fn handle_hook_event(&mut self, mut event: HookEvent) {
         let session_id = event.session_id.clone();
 
-        // Ignore events from sessions we don't manage (stale buffer events)
-        if self.session_manager.get(&session_id).is_none() {
+        // Ignore events from sessions we don't manage (stale buffer events),
+        // and late ones from sessions that have ended
+        if self.session_manager.get(&session_id).is_none() || self.has_ended(&session_id) {
             return;
         }
 
@@ -151,6 +273,20 @@ impl App {
             tool = ?event.tool_name,
             "hook event received"
         );
+        if event.is_idle_reminder() {
+            return;
+        }
+        if event.asks_for_input() {
+            // Only news if the session seemed to be working. Otherwise it is a
+            // reminder, perhaps of a prompt the user has dismissed.
+            let status = self.session_manager.get(&session_id).map(|s| &s.status);
+            let working =
+                matches!(status, Some(SessionStatus::Starting | SessionStatus::Running { .. }));
+            if !working || self.attention_queue.get(&session_id).is_some() {
+                return;
+            }
+            event.hook_event_name = HookEventName::PermissionRequest;
+        }
         let changed = self.attention_queue.process_event(&event);
 
         // Update session status via state machine
@@ -168,9 +304,151 @@ impl App {
             }
         }
 
+        if let Some(message) = &event.prompt {
+            self.session_manager.first_message(&session_id, message);
+        }
+
+        // A finished tool call may have changed files.
+        let may_change_files = matches!(
+            event.hook_event_name,
+            HookEventName::PostToolUse | HookEventName::PostToolUseFailure | HookEventName::Stop
+        );
+        if may_change_files && self.diff.as_ref().is_some_and(|v| v.session_id == session_id) {
+            self.load_diff();
+        }
+
         // Auto-switch to highest priority session if user is idle
         if changed {
             self.try_auto_switch();
+        }
+    }
+
+    /// The active session, if Herald hosts it itself rather than tmux.
+    pub fn active_hosted(&self) -> Option<&HostClient> {
+        self.session_manager.hosted(self.active_session_id.as_ref()?)
+    }
+
+    /// Whether the session's program is known to have ended.
+    ///
+    /// The status does not tell, because dismissing a finished turn also sets
+    /// it to stopped.
+    fn has_ended(&self, id: &SessionId) -> bool {
+        self.session_manager
+            .hosted(id)
+            .is_some_and(|client| client.state() != LinkState::Running)
+    }
+
+    /// Fit sessions to a terminal of this size.
+    pub fn set_terminal_size(&mut self, area: Rect) {
+        self.screen_area = area;
+        self.pane_area = crate::tui::main_area::inner_area(content_area(area));
+        if let Some(view) = &mut self.diff {
+            view.set_height(self.pane_area.height);
+        }
+        self.session_manager.set_pane_size(self.pane_area.width, self.pane_area.height);
+    }
+
+    /// A hosted session has new output or has ended.
+    ///
+    /// Returns whether the screen needs drawing.
+    pub fn handle_session_update(&mut self, id: &SessionId) -> bool {
+        let ended = self.has_ended(id);
+        let mut status_changed = false;
+        if ended {
+            // Nobody can answer it any more.
+            status_changed = self.attention_queue.remove(id);
+            if let Some(session) = self.session_manager.get_mut(id) {
+                if !matches!(session.status, SessionStatus::Stopped) {
+                    if let Some(status) =
+                        state_machine::transition(&session.status, &SessionEvent::ProcessExited)
+                    {
+                        session.status = status;
+                        status_changed = true;
+                    }
+                }
+            }
+        }
+        status_changed || self.active_session_id.as_ref() == Some(id)
+    }
+
+    /// Scroll the active session; positive goes back in history.
+    fn scroll(&mut self, lines: i16) {
+        if let Some(client) = self.active_hosted() {
+            client.screen().scroll(lines as i32);
+        } else {
+            self.scroll_offset = self.scroll_offset.saturating_add_signed(lines);
+        }
+    }
+
+    /// Where the terminal cursor belongs, if a session wants it shown.
+    pub fn cursor_position(&self) -> Option<(u16, u16)> {
+        if self.focus != Focus::MainArea {
+            return None;
+        }
+        let (x, y) = self.active_hosted()?.screen().cursor()?;
+        (x < self.pane_area.width && y < self.pane_area.height)
+            .then_some((self.pane_area.x + x, self.pane_area.y + y))
+    }
+
+    /// Whether to ignore input, because the user is still writing to a session
+    /// that did not start. That ends with a pause.
+    fn is_typing_ahead(&mut self) -> bool {
+        let now = Instant::now();
+        let ignore = self.typing_ahead.is_some_and(|last| now - last < TYPING_PAUSE);
+        self.typing_ahead = ignore.then_some(now);
+        ignore
+    }
+
+    /// Handle pasted text.
+    pub fn handle_paste(&mut self, text: &str) {
+        if self.is_typing_ahead() {
+            return;
+        }
+        self.last_keypress = Instant::now();
+        if self.confirming_kill.take().is_some() {
+            return;
+        }
+        match self.focus {
+            Focus::Sidebar => {}
+            Focus::Diff => {
+                if let Some(dialog) = &mut self.publish {
+                    if matches!(dialog.progress, Progress::Editing) {
+                        paste_into_field(&mut dialog.title, text);
+                    }
+                } else if let Some(input) = self.diff.as_mut().and_then(|v| v.comment_input()) {
+                    paste_into_field(input, text);
+                }
+            }
+            Focus::Dialog => {
+                if let Some(input) = self.dialog.active_input() {
+                    paste_into_field(input, text);
+                    self.search_projects();
+                }
+            }
+            Focus::MainArea => {
+                self.scroll_offset = 0;
+                if let Some(client) = self.active_hosted() {
+                    let bracketed = {
+                        let mut screen = client.screen();
+                        screen.scroll_to_bottom();
+                        screen.bracketed_paste()
+                    };
+                    client.send_input(term_keys::encode_paste(text, bracketed));
+                    return;
+                }
+                self.flush_key_batch();
+                let pane = self
+                    .active_session_id
+                    .as_ref()
+                    .and_then(|id| self.session_manager.get(id))
+                    .map(|s| s.tmux_pane_id.0.clone());
+                if let Some(pane) = pane {
+                    let text = text.replace("\r\n", "\n");
+                    self.send_to_tmux(async move {
+                        crate::tmux::commands::paste(&pane, &text).await
+                    });
+                }
+            }
         }
     }
 
@@ -180,11 +458,23 @@ impl App {
     /// When sidebar is focused, keys control herald (n/x/q/j/k/Enter/etc).
     /// Ctrl-C only quits herald from the sidebar — in the main area it goes to Claude.
     pub async fn handle_key(&mut self, key: KeyEvent) {
+        if self.is_typing_ahead() {
+            return;
+        }
+        self.error = None;
         self.last_keypress = Instant::now();
+        if let Some(id) = self.confirming_kill.take() {
+            // Any other key only answers the question.
+            if key.code == KeyCode::Char('y') {
+                self.pending_kill = Some(id);
+            }
+            return;
+        }
 
         match self.focus {
-            Focus::MainArea => self.handle_main_area_key(key),
-            Focus::Dialog => self.handle_dialog_key(key).await,
+            Focus::MainArea => self.handle_main_area_key(key).await,
+            Focus::Dialog => self.handle_dialog_key(key),
+            Focus::Diff => self.handle_diff_key(key),
             Focus::Sidebar => self.handle_sidebar_key(key),
         }
     }
@@ -197,45 +487,25 @@ impl App {
             SidebarAction::Quit => {
                 self.should_quit = true;
             }
-            SidebarAction::NewSession => {
-                self.dialog.visible = true;
-                self.dialog.working_dir.set(
-                    std::env::current_dir()
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_default(),
-                );
-                // Populate provider list from registry
-                self.dialog.provider_names = self.session_manager.provider_names();
-                self.dialog.provider_index = self.session_manager.default_provider_index();
-                // Check if worktree creation is possible
-                let wd = PathBuf::from(&self.dialog.working_dir.text);
-                self.dialog.worktree_available =
-                    crate::worktree::WorktreeManager::can_create_worktree_sync(&wd);
-                self.dialog.key_labels = crate::tui::dialogs::DialogKeyLabels {
-                    submit: config::format_key(&self.keybindings.dialog.submit[0]),
-                    next_field: config::format_key(&self.keybindings.dialog.next_field[0]),
-                    close: config::format_key(&self.keybindings.dialog.close[0]),
-                };
-                self.focus = Focus::Dialog;
-            }
+            SidebarAction::NewSession => self.new_session(),
+            SidebarAction::NewSessionIn => self.open_new_session_dialog(),
             SidebarAction::MoveDown => {
                 let count = self.session_manager.session_count();
                 if count > 0 {
                     self.sidebar_index = (self.sidebar_index + 1) % count;
+                    self.use_selected_project();
                 }
             }
             SidebarAction::MoveUp => {
                 let count = self.session_manager.session_count();
                 if count > 0 {
                     self.sidebar_index = (self.sidebar_index + count - 1) % count;
+                    self.use_selected_project();
                 }
             }
             SidebarAction::SelectSession => {
-                if let Some(session) = self.session_ids().get(self.sidebar_index) {
-                    self.active_session_id = Some(session.clone());
-                    self.captured_content = None;
-                    self.scroll_offset = 0;
-                    self.focus = Focus::MainArea;
+                if let Some(id) = self.session_ids().get(self.sidebar_index).cloned() {
+                    self.open_session(id);
                 }
             }
             SidebarAction::SwitchToMain => {
@@ -259,49 +529,674 @@ impl App {
             }
             SidebarAction::KillSession => {
                 if let Some(id) = self.session_ids().get(self.sidebar_index).cloned() {
-                    self.pending_kill = Some(id);
+                    if self.session_manager.kill_deletes_worktree(&id) {
+                        self.confirming_kill = Some(id);
+                    } else {
+                        self.pending_kill = Some(id);
+                    }
                 }
+            }
+            SidebarAction::ViewDiff => self.open_diff(),
+        }
+    }
+
+    /// Show a session, and make its project the one for new sessions.
+    fn open_session(&mut self, id: SessionId) {
+        self.active_session_id = Some(id);
+        self.select_active_session();
+        self.use_selected_project();
+        self.captured_content = None;
+        self.scroll_offset = 0;
+        self.focus = Focus::MainArea;
+    }
+
+    /// Start new sessions where the selected session works.
+    fn use_selected_project(&mut self) {
+        let id = self.session_ids().get(self.sidebar_index).cloned();
+        if let Some(session) = id.and_then(|id| self.session_manager.get(&id)) {
+            if session.working_dir.is_dir() {
+                self.project = session.working_dir.clone();
             }
         }
     }
 
-    /// Handle a mouse event.
-    pub fn handle_mouse(&mut self, mouse: MouseEvent) {
-        if self.focus != Focus::MainArea {
+    /// Remember projects in this file, and choose the one to start with.
+    pub fn load_projects(&mut self, file: PathBuf) {
+        self.projects = Projects::load(file);
+        // Herald may be started from anywhere, such as the home folder.
+        if self.project.ancestors().any(|dir| dir.join(".git").exists()) {
             return;
         }
-        match mouse.kind {
-            MouseEventKind::ScrollUp => {
-                self.scroll_offset = self.scroll_offset.saturating_add(3);
+        if let Some(recent) = self.projects.iter().find(|p| p.path.is_dir()) {
+            self.project = recent.path.clone();
+        }
+    }
+
+    /// Start a session in the current project, the way the last one there was
+    /// started.
+    pub fn new_session(&mut self) {
+        let index = self.session_manager.default_provider_index();
+        self.pending_launch = Some(Launch {
+            project: self.project.clone(),
+            provider_id: self.session_manager.provider_id_at(index).unwrap_or_default(),
+            worktree: self.projects.get(&self.project).is_some_and(|p| p.worktree),
+            name: None,
+        });
+    }
+
+    /// Let the user choose where and how to start a session.
+    pub fn open_new_session_dialog(&mut self) {
+        self.projects.reload();
+        let mut known: Vec<PathBuf> = vec![self.project.clone()];
+        let sessions = self.session_manager.sessions().map(|s| &s.working_dir);
+        for path in self.projects.iter().map(|p| &p.path).chain(sessions) {
+            if !known.contains(path) && path.is_dir() {
+                known.push(path.clone());
             }
-            MouseEventKind::ScrollDown => {
-                self.scroll_offset = self.scroll_offset.saturating_sub(3);
+        }
+        let keys = &self.keybindings.dialog;
+        self.dialog.key_labels = DialogKeyLabels {
+            submit: config::format_key(&keys.submit[0]),
+            next_field: config::format_key(&keys.next_field[0]),
+            close: config::format_key(&keys.close[0]),
+        };
+        self.dialog.open(known, &self.project);
+        self.dialog.provider_names = self.session_manager.provider_names();
+        self.dialog.provider_index = self.session_manager.default_provider_index();
+        self.dialog_project_changed();
+        if self.focus != Focus::Dialog {
+            self.focus_before_dialog = self.focus;
+        }
+        self.focus = Focus::Dialog;
+    }
+
+    fn close_dialog(&mut self) {
+        self.dialog.visible = false;
+        self.focus = self.focus_before_dialog;
+    }
+
+    /// Offer what is possible in the highlighted project, and choose what was
+    /// used there last.
+    fn dialog_project_changed(&mut self) {
+        let Some(project) = self.dialog.project().cloned() else {
+            self.dialog.worktree_available = false;
+            self.dialog.use_worktree = false;
+            return;
+        };
+        self.dialog.worktree_available =
+            crate::worktree::WorktreeManager::can_create_worktree_sync(&project);
+        self.dialog.set_worktree(self.projects.get(&project).is_some_and(|p| p.worktree));
+    }
+
+    /// Do something that may highlight another project.
+    fn change_dialog_project(&mut self, change: impl FnOnce(&mut NewSessionDialog)) {
+        let before = self.dialog.project().cloned();
+        change(&mut self.dialog);
+        if self.dialog.project() != before.as_ref() {
+            self.dialog_project_changed();
+        }
+    }
+
+    /// The text of a field in the dialog changed.
+    fn search_projects(&mut self) {
+        if self.dialog.active_field == DialogField::Project {
+            self.change_dialog_project(NewSessionDialog::update_choices);
+        }
+    }
+
+    fn submit_dialog(&mut self) {
+        let Some(project) = self.dialog.project().cloned() else {
+            self.error = Some(match resolve_dir(&self.dialog.query.text) {
+                Ok(_) => "Choose a project".to_string(),
+                Err(e) => e.to_string(),
+            });
+            self.dialog.active_field = DialogField::Project;
+            return;
+        };
+        let name = self.dialog.name.text.trim();
+        let index = self.dialog.provider_index;
+        self.dialog.starting = true;
+        self.pending_launch = Some(Launch {
+            project,
+            provider_id: self.session_manager.provider_id_at(index).unwrap_or_default(),
+            worktree: self.dialog.use_worktree,
+            name: (!name.is_empty()).then(|| name.to_string()),
+        });
+    }
+
+    pub fn has_pending_launch(&self) -> bool {
+        self.pending_launch.is_some()
+    }
+
+    /// Start the session that was asked for.
+    pub async fn process_pending_launch(&mut self) {
+        let Some(launch) = self.pending_launch.take() else { return };
+        tracing::info!(?launch, "launching new session");
+        self.dialog.starting = false;
+        let launched = if launch.project.is_dir() {
+            let name = launch.name.as_deref();
+            self.session_manager
+                .launch(name, &launch.project, &launch.provider_id, launch.worktree)
+                .await
+        } else {
+            Err(anyhow::anyhow!("Not a directory: {:?}", launch.project))
+        };
+        let id = match launched {
+            Ok(id) => id,
+            Err(e) => {
+                tracing::error!("failed to launch session: {:#}", e);
+                // One line, because git explains itself on several.
+                let message = format!("{e:#}").replace('\n', " ");
+                self.error = Some(format!("Not started: {message}"));
+                self.typing_ahead = Some(Instant::now());
+                return;
             }
+        };
+        tracing::info!(session_id = %id, "session launched");
+        if let Some(tx) = &self.event_tx {
+            crate::spawn_hook_listener(&self.runtime_dir, &id, tx.clone());
+        }
+        if let Err(e) = self.projects.record(&launch.project, launch.worktree) {
+            tracing::warn!("could not remember the project: {e:#}");
+        }
+        self.dialog.visible = false;
+        self.open_session(id);
+    }
+
+    /// Show what the selected session has changed.
+    fn open_diff(&mut self) {
+        let Some(id) = self.session_ids().get(self.sidebar_index).cloned() else {
+            return;
+        };
+        let Some(session) = self.session_manager.get(&id) else {
+            return;
+        };
+        let comments = self.unsent_comments.remove(&id).unwrap_or_default();
+        let mut view = DiffView::new(id, session.nickname.clone(), comments);
+        view.set_height(self.pane_area.height);
+        self.diff = Some(view);
+        self.focus = Focus::Diff;
+        self.load_diff();
+    }
+
+    /// Load the open diff view's changes in the background.
+    fn load_diff(&mut self) {
+        let (Some(view), Some(tx)) = (&mut self.diff, &self.event_tx) else {
+            return;
+        };
+        let Some(session) = self.session_manager.get(&view.session_id) else {
+            return;
+        };
+        let Some(request) = view.begin_load() else {
+            return;
+        };
+        let dir = session.worktree_path.clone().unwrap_or_else(|| session.working_dir.clone());
+        let source = session.repo_path.clone();
+        let (scope, id, tx) = (view.scope(), view.session_id.clone(), tx.clone());
+        tokio::spawn(async move {
+            let result = load::load(&dir, source.as_deref(), scope)
+                .await
+                .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(crate::AppEvent::Diff { id, request, result });
+        });
+    }
+
+    pub fn handle_diff_loaded(
+        &mut self,
+        id: &SessionId,
+        request: u64,
+        result: Result<LoadedDiff, String>,
+    ) {
+        let reload = match &mut self.diff {
+            Some(view) if view.session_id == *id => view.finish_load(request, result),
+            _ => false,
+        };
+        if reload {
+            self.load_diff();
+        }
+    }
+
+    /// Close the diff view, keeping comments for when it opens again.
+    fn close_diff(&mut self) {
+        if let Some(view) = self.diff.take() {
+            let id = view.session_id.clone();
+            let comments = view.into_comments();
+            if !comments.is_empty() {
+                self.unsent_comments.insert(id, comments);
+            }
+        }
+    }
+
+    /// Open the session that the comments are for.
+    ///
+    /// They are not inserted yet. The session may be asking a question, which
+    /// the text could answer, and only the user can reliably see that.
+    fn send_comments(&mut self) {
+        let Some(view) = &self.diff else { return };
+        if view.comments().is_empty() {
+            self.error = Some("No comments to send".to_string());
+            return;
+        }
+        let id = view.session_id.clone();
+        self.close_diff();
+        self.active_session_id = Some(id);
+        self.scroll_offset = 0;
+        self.focus = Focus::MainArea;
+    }
+
+    /// Comments waiting to be inserted into the session on screen.
+    fn waiting_comments(&self) -> &[Comment] {
+        let id = self.active_session_id.as_ref();
+        id.and_then(|id| self.unsent_comments.get(id)).map_or(&[], Vec::as_slice)
+    }
+
+    /// Put the comments in the prompt of the session on screen, for the user to
+    /// look over and submit.
+    async fn insert_comments(&mut self) {
+        let Some(id) = self.active_session_id.clone() else { return };
+        let prompt = comment::to_prompt(self.waiting_comments());
+        match self.insert_prompt(&id, &prompt).await {
+            Ok(()) => {
+                self.unsent_comments.remove(&id);
+            }
+            Err(e) => self.error = Some(format!("Not inserted: {e:#}")),
+        }
+    }
+
+    /// Paste text into a session without submitting it.
+    async fn insert_prompt(&mut self, id: &SessionId, text: &str) -> anyhow::Result<()> {
+        if self.has_ended(id) {
+            anyhow::bail!("the session has ended");
+        }
+        if let Some(client) = self.session_manager.hosted(id) {
+            let mut screen = client.screen();
+            // Without this mode, each line break would submit what came before.
+            if !screen.bracketed_paste() {
+                anyhow::bail!("the session is not ready");
+            }
+            screen.scroll_to_bottom();
+            client.send_input(term_keys::encode_paste(text, true));
+            return Ok(());
+        }
+        let session = self.session_manager.get(id).context("the session is gone")?;
+        let pane = session.tmux_pane_id.0.clone();
+        self.flush_key_batch();
+        if let Some(earlier) = self.tmux_input.take() {
+            let _ = earlier.await;
+        }
+        self.scroll_offset = 0;
+        crate::tmux::commands::paste_prompt(&pane, text).await
+    }
+
+    /// Ask how to publish the changes on screen.
+    fn open_publish(&mut self) {
+        let Some(id) = self.diff.as_ref().map(|v| v.session_id.clone()) else { return };
+        let Some(session) = self.session_manager.get(&id) else { return };
+        let suggestion = match session.prompt.trim() {
+            "" => &session.nickname,
+            prompt => prompt,
+        };
+        let busy = matches!(session.status, SessionStatus::Running { .. });
+        self.publish = Some(PublishDialog::new(id, suggestion, busy));
+        self.load_diff();
+    }
+
+    /// Find out what publishing would do, to show it first.
+    fn check_publish(&mut self) {
+        let (Some(dialog), Some(tx)) = (&mut self.publish, &self.event_tx) else { return };
+        let title = dialog.title.text.trim().to_string();
+        if title.is_empty() {
+            self.error = Some("The commit needs a title".to_string());
+            return;
+        }
+        let Some(session) = self.session_manager.get(&dialog.session_id) else { return };
+        let dir = session.worktree_path.clone().unwrap_or_else(|| session.working_dir.clone());
+        self.publish_runs += 1;
+        let (step, tx, run) = (dialog.step(), tx.clone(), self.publish_runs);
+        let task = tokio::spawn(async move {
+            let result =
+                publish::prepare(&dir, &title, step).await.map_err(|e| format!("{e:#}"));
+            let _ = tx.send(crate::AppEvent::PublishPlanned { run, result });
+        });
+        dialog.run = run;
+        dialog.progress = Progress::Checking(task.abort_handle());
+    }
+
+    pub fn handle_publish_planned(&mut self, run: u64, result: Result<publish::Plan, String>) {
+        if let Some(dialog) = self.publish.as_mut().filter(|d| d.run == run) {
+            dialog.progress = match result {
+                Ok(plan) => Progress::Confirming(plan),
+                Err(message) => Progress::Done(Err(message)),
+            };
+        }
+    }
+
+    fn start_publish(&mut self, plan: publish::Plan) {
+        let (Some(dialog), Some(tx)) = (&mut self.publish, &self.event_tx) else { return };
+        let session = self.session_manager.get(&dialog.session_id);
+        let source = session.and_then(|s| s.repo_path.clone());
+        self.publish_runs += 1;
+        let (tx, run, log) = (tx.clone(), self.publish_runs, publish::Log::default());
+        let task_log = log.clone();
+        let task = tokio::spawn(async move {
+            let result = publish::publish(&plan, source.as_deref(), &task_log).await;
+            let done = task_log.lock().unwrap().join("\n");
+            let result = match result {
+                Ok(()) => Ok(done),
+                Err(e) => Err(format!("{done}\n{e:#}").trim().to_string()),
+            };
+            let _ = tx.send(crate::AppEvent::Published { run, result });
+        });
+        dialog.run = run;
+        dialog.progress = Progress::Working(task.abort_handle(), log);
+    }
+
+    pub fn handle_published(&mut self, run: u64, result: Result<String, String>) {
+        if let Some(dialog) = self.publish.as_mut().filter(|d| d.run == run) {
+            dialog.progress = Progress::Done(result);
+            self.load_diff();
+        }
+    }
+
+    fn handle_publish_key(&mut self, key: KeyEvent) {
+        let Some(dialog) = &mut self.publish else { return };
+        match (&dialog.progress, key.code) {
+            (Progress::Working(..), KeyCode::Esc) => {
+                dialog.stop();
+                // A result that is already on its way must not replace that.
+                dialog.run = 0;
+            }
+            (_, KeyCode::Esc) | (Progress::Done(_), KeyCode::Enter) => {
+                self.publish = None;
+                self.load_diff();
+            }
+            (Progress::Editing, KeyCode::Enter) => self.check_publish(),
+            (Progress::Confirming(plan), KeyCode::Enter) => {
+                let plan = plan.clone();
+                self.start_publish(plan);
+            }
+            (Progress::Editing, KeyCode::Down | KeyCode::Tab) => dialog.next_step(),
+            (Progress::Editing, KeyCode::Up | KeyCode::BackTab) => dialog.previous_step(),
+            (Progress::Editing, _) => edit_text(&mut dialog.title, &key),
             _ => {}
         }
     }
 
-    fn handle_main_area_key(&mut self, key: KeyEvent) {
+    fn handle_diff_key(&mut self, key: KeyEvent) {
+        if self.publish.is_some() {
+            return self.handle_publish_key(key);
+        }
+        if let Some(input) = self.diff.as_mut().and_then(|v| v.comment_input()) {
+            let save = match key.code {
+                KeyCode::Enter => true,
+                KeyCode::Esc => false,
+                _ => return edit_text(input, &key),
+            };
+            if let Some(view) = &mut self.diff {
+                view.finish_comment(save);
+            }
+            return;
+        }
+        let Some(action) = resolve_diff_action(&key, &self.keybindings.diff) else {
+            return;
+        };
+        let Some(view) = &mut self.diff else {
+            return;
+        };
+        match action {
+            DiffAction::Close => {
+                self.close_diff();
+                self.focus = Focus::Sidebar;
+            }
+            DiffAction::Comment => {
+                if !view.start_comment() {
+                    self.error = Some("Choose a line or a file to comment on".to_string());
+                }
+            }
+            DiffAction::SendComments => self.send_comments(),
+            DiffAction::Publish => self.open_publish(),
+            DiffAction::Move(step) => view.move_cursor(step),
+            DiffAction::SwitchScope => {
+                view.toggle_scope();
+                self.load_diff();
+            }
+            DiffAction::Refresh => self.load_diff(),
+        }
+    }
+
+    /// Handle a mouse event.
+    pub async fn handle_mouse(&mut self, mouse: MouseEvent) {
+        let at = Position::new(mouse.column, mouse.row);
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                let error = self.error.take().is_some() | self.confirming_kill.take().is_some();
+                self.last_keypress = Instant::now();
+                let status =
+                    layout::split_content_status(layout::split_main_sidebar(self.screen_area).0).1;
+                // An error or question covers the hints. Clicking it only dismisses it.
+                if !(error && status.contains(at)) {
+                    self.click(at, mouse).await;
+                }
+            }
+            MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left)
+                if self.mouse_held =>
+            {
+                self.pass_click_on(mouse);
+            }
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => self.wheel(mouse),
+            _ => {}
+        }
+    }
+
+    async fn click(&mut self, at: Position, mouse: MouseEvent) {
+        if self.focus == Focus::Dialog {
+            return self.click_dialog(at);
+        }
+        let (main, sidebar) = layout::split_main_sidebar(self.screen_area);
+        let (content, status) = layout::split_content_status(main);
+        if let Some(dialog) = &mut self.publish {
+            // Nothing else until it is closed.
+            if let Some(code) = dialog.click(content, at) {
+                self.handle_publish_key(code.into());
+            }
+            return;
+        }
+        if sidebar.contains(at) {
+            match self.with_sidebar(|sidebar_widget| sidebar_widget.target_at(sidebar, at)) {
+                Some(SidebarTarget::Session(index)) => {
+                    if let Some(id) = self.session_ids().get(index).cloned() {
+                        self.flush_key_batch();
+                        self.leave_diff();
+                        self.open_session(id);
+                    }
+                }
+                Some(SidebarTarget::Group(index)) => {
+                    if let Some((project, _)) = self.projects_with_sessions().into_iter().nth(index)
+                    {
+                        self.flush_key_batch();
+                        self.leave_diff();
+                        self.project = project;
+                        self.new_session();
+                    }
+                }
+                Some(SidebarTarget::Button) => {
+                    self.flush_key_batch();
+                    self.leave_diff();
+                    self.open_new_session_dialog();
+                }
+                None => {}
+            }
+        } else if status.contains(at) {
+            let action = self
+                .with_status_bar(|bar| bar.hint_at(at.x - status.x))
+                .and_then(|index| self.hints().get(index).map(|(_, action)| *action));
+            match action {
+                Some(HintAction::Sidebar(key)) => {
+                    self.flush_key_batch();
+                    if self.focus == Focus::MainArea {
+                        // The user means the session they are looking at.
+                        self.select_active_session();
+                    }
+                    self.handle_sidebar_key(key);
+                }
+                Some(HintAction::MainArea(key)) if self.focus == Focus::MainArea => {
+                    self.handle_main_area_key(key).await;
+                }
+                Some(HintAction::Diff(key)) => {
+                    // Not a key for the comment being written.
+                    if let Some(view) = &mut self.diff {
+                        view.finish_comment(true);
+                    }
+                    self.handle_diff_key(key);
+                }
+                Some(HintAction::MainArea(_) | HintAction::KeyOnly) | None => {}
+            }
+        } else if self.pane_area.contains(at) {
+            if let Some(view) = &mut self.diff {
+                view.click(at.y - self.pane_area.y);
+            } else if self.focus == Focus::MainArea {
+                self.pass_click_on(mouse);
+            } else if self.active_session_id.is_some() {
+                self.focus = Focus::MainArea;
+            }
+        }
+    }
+
+    /// Close the diff view, if it is open, keeping what the user wrote.
+    fn leave_diff(&mut self) {
+        if let Some(view) = &mut self.diff {
+            view.finish_comment(true);
+            self.close_diff();
+            self.focus = Focus::Sidebar;
+        }
+    }
+
+    /// Tell the active session about the mouse button, if it wants to know.
+    fn pass_click_on(&mut self, mouse: MouseEvent) {
+        self.mouse_held = matches!(mouse.kind, MouseEventKind::Down(_) | MouseEventKind::Drag(_));
+        let Some(client) = self.active_hosted() else { return };
+        let area = self.pane_area;
+        let col = mouse.column.clamp(area.x, area.right().saturating_sub(1).max(area.x)) - area.x;
+        let row = mouse.row.clamp(area.y, area.bottom().saturating_sub(1).max(area.y)) - area.y;
+        let wanted = {
+            let screen = client.screen();
+            screen.wants_mouse()
+                && (screen.wants_drag() || !matches!(mouse.kind, MouseEventKind::Drag(_)))
+        };
+        if let Some(input) = term_keys::encode_click(mouse.kind, col, row).filter(|_| wanted) {
+            client.send_input(input);
+        }
+    }
+
+    fn click_dialog(&mut self, at: Position) {
+        let Some(target) = self.dialog.target_at(self.screen_area, at) else { return };
+        match target {
+            DialogTarget::Query => self.dialog.active_field = DialogField::Project,
+            DialogTarget::Choice(index) => {
+                self.dialog.active_field = DialogField::Project;
+                self.change_dialog_project(|dialog| dialog.select(index));
+            }
+            DialogTarget::Here | DialogTarget::Worktree if self.dialog.worktree_available => {
+                self.dialog.active_field = DialogField::Place;
+                self.dialog.set_worktree(target == DialogTarget::Worktree);
+            }
+            DialogTarget::Here | DialogTarget::Worktree => {}
+            DialogTarget::Provider(index) => {
+                self.dialog.active_field = DialogField::Provider;
+                self.dialog.provider_index = index;
+            }
+            DialogTarget::Name => self.dialog.active_field = DialogField::Name,
+            DialogTarget::Start => self.submit_dialog(),
+            DialogTarget::Cancel => self.close_dialog(),
+        }
+    }
+
+    fn wheel(&mut self, mouse: MouseEvent) {
+        if self.focus == Focus::Dialog {
+            let down = mouse.kind == MouseEventKind::ScrollDown;
+            self.change_dialog_project(|dialog| dialog.move_choice(down));
+            return;
+        }
+        if let Some(view) = &mut self.diff {
+            match mouse.kind {
+                MouseEventKind::ScrollUp => view.move_cursor(Move::Lines(-3)),
+                MouseEventKind::ScrollDown => view.move_cursor(Move::Lines(3)),
+                _ => {}
+            }
+            return;
+        }
+        if self.focus != Focus::MainArea {
+            return;
+        }
+        let up = match mouse.kind {
+            MouseEventKind::ScrollUp => true,
+            MouseEventKind::ScrollDown => false,
+            _ => return,
+        };
+        // Full-screen programs scroll their own content.
+        if let Some(client) = self.active_hosted() {
+            let screen = client.screen();
+            let input = if screen.wants_mouse() {
+                let col = mouse.column.saturating_sub(self.pane_area.x);
+                let row = mouse.row.saturating_sub(self.pane_area.y);
+                Some(term_keys::encode_wheel(up, col, row))
+            } else if screen.alternate_screen() {
+                let code = if up { KeyCode::Up } else { KeyCode::Down };
+                term_keys::encode_key(code.into(), screen.app_cursor_keys())
+                    .map(|key| key.repeat(3))
+            } else {
+                None
+            };
+            drop(screen);
+            if let Some(input) = input {
+                client.send_input(input);
+                return;
+            }
+        }
+        self.scroll(if up { 3 } else { -3 });
+    }
+
+    async fn handle_main_area_key(&mut self, key: KeyEvent) {
         // Configurable key returns to sidebar (default: Ctrl+G)
+        if !self.waiting_comments().is_empty()
+            && config::key_matches(&key, &self.keybindings.main_area.insert_comments)
+        {
+            self.insert_comments().await;
+            return;
+        }
         if config::key_matches(&key, &self.keybindings.main_area.return_to_sidebar) {
             self.flush_key_batch();
             self.focus = Focus::Sidebar;
             return;
         }
 
-        // Scroll keybindings — intercepted, NOT forwarded to tmux
-        if config::key_matches(&key, &self.keybindings.main_area.scroll_up) {
-            self.scroll_offset = self.scroll_offset.saturating_add(5);
+        // Scroll keybindings — intercepted, not forwarded, unless a full-screen
+        // program is showing: it has no scrollback, so it gets the key.
+        let full_screen = self.active_hosted().is_some_and(|c| c.screen().alternate_screen());
+        if !full_screen && config::key_matches(&key, &self.keybindings.main_area.scroll_up) {
+            self.scroll(5);
             return;
         }
-        if config::key_matches(&key, &self.keybindings.main_area.scroll_down) {
-            self.scroll_offset = self.scroll_offset.saturating_sub(5);
+        if !full_screen && config::key_matches(&key, &self.keybindings.main_area.scroll_down) {
+            self.scroll(-5);
             return;
         }
 
         // Any other key resets scroll to live view
         if self.scroll_offset > 0 {
             self.scroll_offset = 0;
+        }
+
+        if let Some(client) = self.active_hosted() {
+            let app_cursor = {
+                let mut screen = client.screen();
+                screen.scroll_to_bottom();
+                screen.app_cursor_keys()
+            };
+            if let Some(bytes) = term_keys::encode_key(key, app_cursor) {
+                client.send_input(bytes);
+            }
+            return;
         }
 
         // Forward all keys to the active tmux pane (including Esc)
@@ -312,8 +1207,8 @@ impl App {
                     TmuxKey::Special(k) => {
                         // Flush pending literals before sending a special key
                         self.flush_key_batch();
-                        tokio::spawn(async move {
-                            let _ = crate::tmux::commands::send_special_key(&pane_str, &k).await;
+                        self.send_to_tmux(async move {
+                            crate::tmux::commands::send_special_key(&pane_str, &k).await
                         });
                     }
                     TmuxKey::Literal(s) if s.len() == 1 => {
@@ -321,19 +1216,19 @@ impl App {
                         if let Some(stale) =
                             self.key_batcher.push_literal(&pane_str, &s)
                         {
-                            tokio::spawn(async move {
-                                let _ = crate::tmux::commands::send_keys_literal(
+                            self.send_to_tmux(async move {
+                                crate::tmux::commands::send_keys_literal(
                                     &stale.pane_id, &stale.text,
                                 )
-                                .await;
+                                .await
                             });
                         }
                     }
                     TmuxKey::Literal(s) => {
                         // Multi-char literal (e.g. "C-c") — flush batch, send individually
                         self.flush_key_batch();
-                        tokio::spawn(async move {
-                            let _ = crate::tmux::commands::send_keys_literal(&pane_str, &s).await;
+                        self.send_to_tmux(async move {
+                            crate::tmux::commands::send_keys_literal(&pane_str, &s).await
                         });
                     }
                     TmuxKey::Ignored => {}
@@ -345,96 +1240,63 @@ impl App {
     /// Flush any pending batched keystrokes to tmux.
     pub fn flush_key_batch(&mut self) {
         if let Some(batch) = self.key_batcher.take() {
-            tokio::spawn(async move {
-                let _ = crate::tmux::commands::send_keys_literal(&batch.pane_id, &batch.text).await;
+            self.send_to_tmux(async move {
+                crate::tmux::commands::send_keys_literal(&batch.pane_id, &batch.text).await
             });
         }
     }
 
-    async fn handle_dialog_key(&mut self, key: KeyEvent) {
-        match resolve_dialog_action(&key, &self.keybindings.dialog) {
-            Some(DialogAction::Close) => {
-                self.dialog.reset();
-                self.focus = Focus::Sidebar;
+    /// Run a tmux command after the ones before it, so input stays in order.
+    fn send_to_tmux(&mut self, send: impl std::future::Future<Output = anyhow::Result<()>> + Send + 'static) {
+        let earlier = self.tmux_input.take();
+        self.tmux_input = Some(tokio::spawn(async move {
+            if let Some(earlier) = earlier {
+                let _ = earlier.await;
             }
-            Some(DialogAction::NextFieldOrComplete) => {
-                if self.dialog.active_field == crate::tui::dialogs::DialogField::WorkingDir {
-                    self.dialog.complete_directory_path();
-                } else {
-                    self.dialog.next_field();
-                }
+            if let Err(e) = send.await {
+                tracing::warn!("input did not reach tmux: {e:#}");
             }
-            Some(DialogAction::SubmitOrAdvance) => {
-                if self.dialog.active_field == crate::tui::dialogs::DialogField::Prompt
-                    && self.dialog.is_valid()
-                {
-                    let nickname = self.dialog.nickname.text.clone();
-                    let prompt = self.dialog.prompt.text.clone();
-                    let working_dir = PathBuf::from(&self.dialog.working_dir.text);
-                    let provider_id = self.session_manager
-                        .provider_id_at(self.dialog.provider_index)
-                        .unwrap_or_else(|| "claude-code".to_string());
-                    let use_worktree = self.dialog.use_worktree;
-                    tracing::info!(
-                        nickname = %nickname,
-                        prompt = %prompt,
-                        dir = %working_dir.display(),
-                        provider = %provider_id,
-                        worktree = use_worktree,
-                        "launching new session"
-                    );
-                    self.dialog.reset();
-                    self.focus = Focus::Sidebar;
+        }));
+    }
 
-                    match self.session_manager.launch(&nickname, &prompt, &working_dir, &provider_id, use_worktree).await {
-                        Ok(id) => {
-                            tracing::info!(session_id = %id, "session launched");
-                            if let Some(ref tx) = self.event_tx {
-                                crate::spawn_hook_listener(
-                                    &self.runtime_dir,
-                                    &id,
-                                    tx.clone(),
-                                );
-                            }
-                            self.active_session_id = Some(id);
-                            self.focus = Focus::MainArea;
-                        }
-                        Err(e) => {
-                            tracing::error!("failed to launch session: {}", e);
-                        }
-                    }
-                } else {
+    fn handle_dialog_key(&mut self, key: KeyEvent) {
+        let field = self.dialog.active_field;
+        match resolve_dialog_action(&key, &self.keybindings.dialog) {
+            Some(DialogAction::Close) => return self.close_dialog(),
+            Some(DialogAction::NextFieldOrComplete) => {
+                let mut completed = false;
+                if field == DialogField::Project {
+                    self.change_dialog_project(|dialog| completed = dialog.complete_path());
+                }
+                if !completed {
                     self.dialog.next_field();
                 }
+                return;
             }
-            None => {
-                // Handle field-specific keys first
-                match self.dialog.active_field {
-                    crate::tui::dialogs::DialogField::Provider => match key.code {
-                        KeyCode::Left => self.dialog.prev_provider(),
-                        KeyCode::Right => self.dialog.next_provider(),
-                        _ => {}
-                    },
-                    crate::tui::dialogs::DialogField::Worktree => {
-                        if let KeyCode::Char(' ') = key.code {
-                            self.dialog.toggle_worktree();
-                        }
-                    }
-                    _ => {
-                        // Standard text editing keys for text fields
-                        if let Some(input) = self.dialog.active_input() {
-                            match key.code {
-                                KeyCode::Backspace => input.backspace(),
-                                KeyCode::Delete => input.delete(),
-                                KeyCode::Left => input.move_left(),
-                                KeyCode::Right => input.move_right(),
-                                KeyCode::Home => input.home(),
-                                KeyCode::End => input.end(),
-                                KeyCode::Char(c) => input.insert(c),
-                                _ => {}
-                            }
-                        }
-                    }
+            Some(DialogAction::Submit) => return self.submit_dialog(),
+            None => {}
+        }
+        match (field, key.code) {
+            (_, KeyCode::BackTab) => self.dialog.previous_field(),
+            (DialogField::Project, KeyCode::Up | KeyCode::Down) => {
+                let down = key.code == KeyCode::Down;
+                self.change_dialog_project(|dialog| dialog.move_choice(down));
+            }
+            (_, KeyCode::Up) => self.dialog.previous_field(),
+            (_, KeyCode::Down) => self.dialog.next_field(),
+            (DialogField::Place, KeyCode::Char(' ') | KeyCode::Left | KeyCode::Right) => {
+                self.dialog.set_worktree(!self.dialog.use_worktree);
+            }
+            (DialogField::Provider, KeyCode::Left) => self.dialog.step_provider(-1),
+            (DialogField::Provider, KeyCode::Right | KeyCode::Char(' ')) => {
+                self.dialog.step_provider(1);
+            }
+            _ => {
+                let Some(input) = self.dialog.active_input() else { return };
+                let before = input.text.clone();
+                edit_text(input, &key);
+                if input.text != before {
+                    self.search_projects();
                 }
             }
         }
@@ -447,6 +1309,7 @@ impl App {
         };
         tracing::info!(session_id = %id, "killing session");
         // Transition state before killing tmux pane
+        let old_status = self.session_manager.get(&id).map(|s| s.status.clone());
         if let Some(session) = self.session_manager.get_mut(&id) {
             if let Some(new_status) = state_machine::transition(
                 &session.status,
@@ -456,10 +1319,15 @@ impl App {
             }
         }
         if let Err(e) = self.session_manager.kill(&id).await {
-            tracing::error!(session_id = %id, "failed to kill session: {}", e);
+            tracing::error!(session_id = %id, "failed to kill session: {:#}", e);
+            self.error = Some(format!("Not killed: {e:#}"));
+            if let (Some(session), Some(status)) = (self.session_manager.get_mut(&id), old_status) {
+                session.status = status;
+            }
+            return;
         }
-        self.attention_queue.dismiss_error(&id);
-        self.attention_queue.dismiss_completion(&id);
+        self.attention_queue.remove(&id);
+        self.unsent_comments.remove(&id);
 
         // Fix active session and sidebar index
         if self.active_session_id.as_ref() == Some(&id) {
@@ -544,8 +1412,13 @@ impl App {
         if self.focus == Focus::Dialog {
             return;
         }
-        // Don't auto-switch if user is in the main area (they chose to be there)
-        if self.focus == Focus::MainArea {
+        // Don't auto-switch if user is in the main area or reading a diff
+        // (they chose to be there)
+        if matches!(self.focus, Focus::MainArea | Focus::Diff) {
+            return;
+        }
+        // The answer to an open question must not be meant for another session.
+        if self.confirming_kill.is_some() {
             return;
         }
         // Only auto-switch if user is idle
@@ -556,6 +1429,7 @@ impl App {
             self.active_session_id = Some(entry.session_id.clone());
             if let Some(idx) = self.session_ids().iter().position(|id| id == &entry.session_id) {
                 self.sidebar_index = idx;
+                self.use_selected_project();
             }
             self.focus = Focus::MainArea;
         }
@@ -565,15 +1439,35 @@ impl App {
         Instant::now().duration_since(self.last_keypress) > self.idle_threshold
     }
 
-    /// Get sorted session IDs (stable ordering for sidebar).
+    /// Point the sidebar at the session that is on screen.
+    pub fn select_active_session(&mut self) {
+        let ids = self.session_ids();
+        if let Some(index) = ids.iter().position(|id| self.active_session_id.as_ref() == Some(id)) {
+            self.sidebar_index = index;
+        }
+    }
+
+    /// Projects and their sessions, both in the order they were started. The
+    /// current project is always there.
+    fn projects_with_sessions(&self) -> Vec<(PathBuf, Vec<SessionId>)> {
+        let mut sessions: Vec<_> = self.session_manager.sessions().collect();
+        sessions.sort_by_key(|s| (s.created_at, &s.id.0));
+        let mut projects: Vec<(PathBuf, Vec<SessionId>)> = Vec::new();
+        for session in sessions {
+            match projects.iter_mut().find(|(path, _)| *path == session.working_dir) {
+                Some((_, ids)) => ids.push(session.id.clone()),
+                None => projects.push((session.working_dir.clone(), vec![session.id.clone()])),
+            }
+        }
+        if !projects.iter().any(|(path, _)| *path == self.project) {
+            projects.push((self.project.clone(), Vec::new()));
+        }
+        projects
+    }
+
+    /// Session IDs in the order of the sidebar.
     fn session_ids(&self) -> Vec<SessionId> {
-        let mut ids: Vec<SessionId> = self
-            .session_manager
-            .sessions()
-            .map(|s| s.id.clone())
-            .collect();
-        ids.sort_by(|a, b| a.0.cmp(&b.0));
-        ids
+        self.projects_with_sessions().into_iter().flat_map(|(_, ids)| ids).collect()
     }
 
     /// Render the full UI.
@@ -581,19 +1475,7 @@ impl App {
         let (main_area, sidebar_area) = layout::split_main_sidebar(area);
         let (content_area, status_area) = layout::split_content_status(main_area);
 
-        // Render sidebar
-        let session_ids = self.session_ids();
-        let sessions: Vec<&crate::session::model::Session> = session_ids
-            .iter()
-            .filter_map(|id| self.session_manager.get(id))
-            .collect();
-        let sidebar = Sidebar::new(
-            &sessions,
-            self.active_session_id.as_ref().map(|id| id.as_str()),
-            self.sidebar_index,
-            self.focus == Focus::Sidebar,
-        );
-        Widget::render(sidebar, sidebar_area, buf);
+        self.with_sidebar(|sidebar| Widget::render(sidebar, sidebar_area, buf));
 
         // Render main area with raw captured content
         let title = if let Some(ref id) = self.active_session_id {
@@ -605,11 +1487,11 @@ impl App {
                     if s.prompt.is_empty() {
                         format!("{} — {} — {}", s.nickname, dir, age)
                     } else {
-                        let prompt = if s.prompt.len() > 40 {
-                            format!("{}…", &s.prompt[..39])
-                        } else {
-                            s.prompt.clone()
-                        };
+                        let mut prompt: String = s.prompt.chars().take(40).collect();
+                        if s.prompt.chars().nth(40).is_some() {
+                            prompt.pop();
+                            prompt.push('…');
+                        }
                         format!("{} — {} — {} — \"{}\"", s.nickname, dir, age, prompt)
                     }
                 })
@@ -617,35 +1499,156 @@ impl App {
         } else {
             "herald".to_string()
         };
-        let main = MainArea::new(self.captured_content.clone(), title, self.scroll_offset);
-        Widget::render(main, content_area, buf);
+        if let Some(view) = &self.diff {
+            view.render(content_area, buf);
+            if let Some(dialog) = &self.publish {
+                Widget::render(dialog, content_area, buf);
+            }
+        } else if let Some(client) = self.active_hosted() {
+            client.clear_dirty();
+            let mut screen = client.screen();
+            HostedArea::new(&mut screen, &title).render(content_area, buf);
+        } else {
+            let main = MainArea::new(self.captured_content.clone(), title, self.scroll_offset);
+            Widget::render(main, content_area, buf);
+        }
 
         // Render dialog overlay if visible
         if self.dialog.visible {
             Widget::render(&self.dialog, area, buf);
         }
 
-        // Render status bar
+        self.with_status_bar(|bar| Widget::render(bar, status_area, buf));
+    }
+
+    /// The sidebar as it is now, for drawing it or for finding what was clicked.
+    fn with_sidebar<T>(&self, f: impl FnOnce(Sidebar) -> T) -> T {
+        let ids = self.session_ids();
+        let sessions: Vec<_> = ids.iter().filter_map(|id| self.session_manager.get(id)).collect();
+        let keys = &self.keybindings.sidebar;
+        let projects = self.projects_with_sessions();
+        let groups: Vec<_> = projects
+            .iter()
+            .map(|(path, ids)| {
+                let same = projects.iter().filter(|(p, _)| p.file_name() == path.file_name());
+                let name = if path.as_os_str().is_empty() {
+                    "unknown folder".to_string()
+                } else if same.count() > 1 {
+                    projects::short_path(path)
+                } else {
+                    projects::folder_name(path)
+                };
+                let current = *path == self.project;
+                let mut action = "+".to_string();
+                if self.projects.get(path).is_some_and(|p| p.worktree) {
+                    action.push_str(" worktree");
+                }
+                if current {
+                    action = format!("{action} {}", config::format_key(&keys.new_session[0]));
+                }
+                if self.pending_launch.as_ref().is_some_and(|l| l.project == *path) {
+                    action = "Starting…".to_string();
+                }
+                ProjectGroup { name, action, current, sessions: ids.len() }
+            })
+            .collect();
+        let other_key = config::format_key(&keys.new_session_in[0]);
+        let sidebar = Sidebar::new(
+            &sessions,
+            self.active_session_id.as_ref().map(|id| id.as_str()),
+            self.sidebar_index,
+            self.focus == Focus::Sidebar,
+        );
+        f(sidebar.groups(&groups).button("+ Other project…", &other_key))
+    }
+
+    /// Keys shown in the status bar, and what clicking them does.
+    fn hints(&self) -> Vec<(String, HintAction)> {
+        let hint = |keys: &[KeyEvent], label: &str, action: fn(KeyEvent) -> HintAction| {
+            (format!("{}:{label}", config::format_key(&keys[0])), action(keys[0]))
+        };
+        let sidebar = &self.keybindings.sidebar;
+        let main_area = &self.keybindings.main_area;
+        if self.focus == Focus::Diff {
+            let keys = &self.keybindings.diff;
+            vec![
+                hint(&keys.close, "close", HintAction::Diff),
+                hint(&keys.comment, "comment", HintAction::Diff),
+                hint(&keys.send_comments, "send", HintAction::Diff),
+                hint(&keys.publish, "publish", HintAction::Diff),
+                hint(&keys.switch_scope, "scope", HintAction::Diff),
+            ]
+        } else if self.focus == Focus::MainArea && !self.waiting_comments().is_empty() {
+            vec![
+                hint(&main_area.insert_comments, "insert comments", HintAction::MainArea),
+                hint(&main_area.return_to_sidebar, "sidebar", HintAction::MainArea),
+            ]
+        } else {
+            let mut hints = vec![
+                hint(&sidebar.quit, "quit", |_| HintAction::KeyOnly),
+                hint(&sidebar.new_session, "new", HintAction::Sidebar),
+                hint(&sidebar.kill_session, "kill", |_| HintAction::KeyOnly),
+                hint(&sidebar.view_diff, "changes", HintAction::Sidebar),
+                hint(&main_area.return_to_sidebar, "sidebar", HintAction::MainArea),
+            ];
+            if self.focus == Focus::MainArea {
+                // The only one of these keys that works there goes first.
+                hints.rotate_right(1);
+            }
+            hints
+        }
+    }
+
+    /// The status bar as it is now, for drawing it or for finding what was
+    /// clicked.
+    fn with_status_bar<T>(&self, f: impl FnOnce(StatusBar) -> T) -> T {
         let focus_label = match self.focus {
             Focus::Sidebar => "SIDEBAR",
             Focus::MainArea => "TERMINAL",
             Focus::Dialog => "NEW SESSION",
+            Focus::Diff => "CHANGES",
         };
         let attention_count = self.attention_queue.entries_sorted().iter()
             .filter(|e| self.session_manager.get(&e.session_id).is_some())
             .count();
-        let hints = format!(
-            "{}:quit {}:new {}:kill {}:sidebar",
-            config::format_key(&self.keybindings.sidebar.quit[0]),
-            config::format_key(&self.keybindings.sidebar.new_session[0]),
-            config::format_key(&self.keybindings.sidebar.kill_session[0]),
-            config::format_key(&self.keybindings.main_area.return_to_sidebar[0]),
-        );
-        let status_bar = crate::tui::status_bar::StatusBar::new(
-            focus_label, self.session_manager.session_count(), attention_count, &hints,
-        );
-        Widget::render(status_bar, status_area, buf);
+        let hints: Vec<String> = self.hints().into_iter().map(|(text, _)| text).collect();
+        let count = self.session_manager.session_count();
+        let bar = StatusBar::new(focus_label, count, attention_count, &hints);
+        let question = self
+            .confirming_kill
+            .as_ref()
+            .and_then(|id| self.session_manager.get(id))
+            .map(|s| format!("y: kill and delete worktree and branch of {}, other keys: keep", s.nickname));
+        f(bar.error(question.as_deref().or(self.error.as_deref())))
     }
+}
+
+/// Apply a key press to a text field.
+fn edit_text(input: &mut TextInput, key: &KeyEvent) {
+    match key.code {
+        KeyCode::Backspace => input.backspace(),
+        KeyCode::Delete => input.delete(),
+        KeyCode::Left => input.move_left(),
+        KeyCode::Right => input.move_right(),
+        KeyCode::Home => input.home(),
+        KeyCode::End => input.end(),
+        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => input.clear(),
+        KeyCode::Char(_) if key.modifiers.contains(KeyModifiers::CONTROL) => {}
+        KeyCode::Char(c) => input.insert(c),
+        _ => {}
+    }
+}
+
+/// Text fields hold a single line.
+fn paste_into_field(input: &mut TextInput, text: &str) {
+    for c in text.trim_end().chars() {
+        input.insert(if c.is_control() { ' ' } else { c });
+    }
+}
+
+/// The part of the terminal that shows the active session, with its border.
+fn content_area(area: Rect) -> Rect {
+    layout::split_content_status(layout::split_main_sidebar(area).0).0
 }
 
 fn format_elapsed(d: Duration) -> String {
@@ -674,8 +1677,6 @@ fn short_path(path: &std::path::Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crossterm::event::KeyModifiers;
-    use crate::events::types::{HookEvent, HookEventName};
 
     fn test_registry() -> Arc<crate::provider::registry::ProviderRegistry> {
         let mut registry = crate::provider::registry::ProviderRegistry::new();
@@ -684,12 +1685,14 @@ mod tests {
     }
 
     fn make_app() -> App {
-        App::new(
+        let mut app = App::new(
             PathBuf::from("/tmp/herald-test"),
             24,
             crate::config::KeyBindings::default(),
             test_registry(),
-        )
+        );
+        app.project = PathBuf::from("/code/herald");
+        app
     }
 
     fn sid(s: &str) -> SessionId {
@@ -716,6 +1719,8 @@ mod tests {
             tool_use_id: Some("t1".to_string()),
             tool_input: None,
             cwd: None,
+            notification_type: None,
+            prompt: None,
         }
     }
 
@@ -725,6 +1730,23 @@ mod tests {
         assert!(app.active_session_id.is_none());
         assert_eq!(app.focus, Focus::Sidebar);
         assert!(!app.should_quit);
+    }
+
+    #[tokio::test]
+    async fn tmux_input_stays_in_order() {
+        let mut app = make_app();
+        let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+        // The first takes longest, and a failure does not stop the rest.
+        for (text, delay) in [("typed", 30), ("pasted", 5), ("Enter", 0)] {
+            let sent = sent.clone();
+            app.send_to_tmux(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                sent.lock().unwrap().push(text);
+                anyhow::bail!("tmux is gone")
+            });
+        }
+        app.tmux_input.take().unwrap().await.unwrap();
+        assert_eq!(*sent.lock().unwrap(), ["typed", "pasted", "Enter"]);
     }
 
     #[tokio::test]
@@ -741,22 +1763,202 @@ mod tests {
         assert!(app.should_quit);
     }
 
-    #[tokio::test]
-    async fn n_opens_dialog() {
-        let mut app = make_app();
-        app.handle_key(KeyEvent::from(KeyCode::Char('n'))).await;
-        assert_eq!(app.focus, Focus::Dialog);
-        assert!(app.dialog.visible);
+    fn click(column: u16, row: u16) -> MouseEvent {
+        let kind = MouseEventKind::Down(MouseButton::Left);
+        MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE }
     }
 
     #[tokio::test]
-    async fn esc_closes_dialog() {
+    async fn n_starts_a_session_in_the_current_project() {
         let mut app = make_app();
-        app.focus = Focus::Dialog;
-        app.dialog.visible = true;
-        app.handle_key(KeyEvent::from(KeyCode::Esc)).await;
+        app.project = "/code/herald".into();
+        app.projects.record(&app.project, true).unwrap();
+        app.handle_key(KeyEvent::from(KeyCode::Char('n'))).await;
+        let wanted = Launch {
+            project: "/code/herald".into(),
+            provider_id: "claude-code".into(),
+            worktree: true,
+            name: None,
+        };
+        assert_eq!(app.pending_launch, Some(wanted));
+    }
+
+    #[tokio::test]
+    async fn a_session_that_does_not_start_leaves_the_dialog_open() {
+        let mut app = make_app();
+        app.handle_key(KeyEvent::from(KeyCode::Char('N'))).await;
+        assert_eq!(app.focus, Focus::Dialog);
+        app.dialog.name.set("mine".into());
+        app.handle_key(KeyEvent::from(KeyCode::Enter)).await;
+        app.pending_launch.as_mut().unwrap().project = "/does/not/exist".into();
+        app.process_pending_launch().await;
+        assert!(app.dialog.visible && !app.dialog.starting);
+        assert_eq!(app.dialog.name.text, "mine");
+        assert!(app.error.as_ref().unwrap().starts_with("Not started: Not a directory"));
+    }
+
+    #[tokio::test]
+    async fn typing_ahead_of_a_failed_start_does_nothing() {
+        let mut app = make_app();
+        add_fake_session(&mut app, "s1");
+        app.handle_key(KeyEvent::from(KeyCode::Char('n'))).await;
+        app.pending_launch.as_mut().unwrap().project = "/does/not/exist".into();
+        app.process_pending_launch().await;
+        for c in "fix the queue".chars() {
+            app.handle_key(KeyEvent::from(KeyCode::Char(c))).await;
+        }
+        app.handle_paste("x");
+        assert!(app.pending_kill.is_none() && !app.should_quit);
+        assert!(app.error.is_some());
+
+        // After a pause, keys are commands again.
+        app.typing_ahead = Instant::now().checked_sub(TYPING_PAUSE);
+        app.handle_key(KeyEvent::from(KeyCode::Char('x'))).await;
+        assert!(app.pending_kill.is_some());
+    }
+
+    #[tokio::test]
+    async fn killing_asks_before_deleting_a_worktree() {
+        let mut app = make_app();
+        add_fake_session(&mut app, "s1");
+        app.set_terminal_size(Rect::new(0, 0, 140, 24));
+        let press = |c| KeyEvent::from(KeyCode::Char(c));
+        let session = app.session_manager.get_mut(&sid("s1")).unwrap();
+        session.worktree_path = Some("/worktree".into());
+        session.repo_path = Some("/repo".into());
+
+        app.handle_key(press('x')).await;
+        assert!(app.pending_kill.is_none() && app.confirming_kill.is_some());
+        // Another key keeps the session, and does nothing else.
+        app.handle_key(press('q')).await;
+        assert!(app.pending_kill.is_none() && app.confirming_kill.is_none() && !app.should_quit);
+        app.handle_key(press('y')).await;
+        assert!(app.pending_kill.is_none());
+
+        for column in 0..98 {
+            app.handle_key(press('x')).await;
+            app.handle_mouse(click(column, 23)).await;
+            assert!(app.confirming_kill.is_none() && app.pending_launch.is_none());
+        }
+        app.handle_key(press('x')).await;
+        app.handle_paste("y");
+        assert!(app.confirming_kill.is_none() && app.pending_kill.is_none());
+
+        app.handle_key(press('x')).await;
+        app.handle_key(press('y')).await;
+        assert_eq!(app.pending_kill, Some(sid("s1")));
+    }
+
+    #[tokio::test]
+    async fn no_other_session_comes_up_while_asking_about_a_kill() {
+        let mut app = make_app();
+        for id in ["s1", "s2"] {
+            add_fake_session(&mut app, id);
+        }
+        app.confirming_kill = Some(sid("s1"));
+        app.last_keypress = Instant::now().checked_sub(Duration::from_secs(4)).unwrap();
+        app.handle_hook_event(make_hook("s2", HookEventName::PermissionRequest));
         assert_eq!(app.focus, Focus::Sidebar);
-        assert!(!app.dialog.visible);
+
+        // It does once the question is answered.
+        app.confirming_kill = None;
+        app.drain_all_buffers().await;
+        assert_eq!((app.focus, app.active_session_id), (Focus::MainArea, Some(sid("s2"))));
+    }
+
+    #[tokio::test]
+    async fn clicking_an_error_only_dismisses_it() {
+        let mut app = make_app();
+        app.set_terminal_size(Rect::new(0, 0, 140, 24));
+        for column in 0..98 {
+            app.error = Some("a long error that covers all of the hints in the bar".repeat(3));
+            app.handle_mouse(click(column, 23)).await;
+            assert!(app.pending_launch.is_none() && app.error.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn sessions_are_grouped_by_project() {
+        let mut app = make_app();
+        let dir = tempfile::tempdir().unwrap();
+        for (id, folder) in [("a", "one"), ("b", "two"), ("c", "one")] {
+            let path = dir.path().join(folder);
+            std::fs::create_dir_all(&path).unwrap();
+            add_fake_session(&mut app, id);
+            app.session_manager.get_mut(&sid(id)).unwrap().working_dir = path;
+        }
+        assert_eq!(app.session_ids(), [sid("a"), sid("c"), sid("b")]);
+        // Moving to a session makes its project the current one.
+        for (project, index) in [("one", 1), ("two", 2)] {
+            app.handle_key(KeyEvent::from(KeyCode::Char('j'))).await;
+            assert_eq!((app.sidebar_index, &app.project), (index, &dir.path().join(project)));
+        }
+        // Clicking a project's heading starts a session there.
+        app.set_terminal_size(Rect::new(0, 0, 100, 24));
+        app.handle_mouse(click(75, 1)).await;
+        assert_eq!(app.pending_launch.unwrap().project, dir.path().join("one"));
+    }
+
+    #[tokio::test]
+    async fn closing_the_dialog_returns_to_where_it_was_opened() {
+        let mut app = make_app();
+        for focus in [Focus::Sidebar, Focus::MainArea] {
+            app.focus = focus;
+            app.open_new_session_dialog();
+            app.handle_key(KeyEvent::from(KeyCode::Esc)).await;
+            assert_eq!(app.focus, focus);
+            assert!(!app.dialog.visible);
+        }
+    }
+
+    #[tokio::test]
+    async fn opening_a_session_selects_it_and_its_project() {
+        let mut app = make_app();
+        for id in ["b", "a"] {
+            add_fake_session(&mut app, id);
+        }
+        // New sessions go to the end, whatever their id.
+        assert_eq!(app.session_ids(), [sid("b"), sid("a")]);
+        app.set_terminal_size(Rect::new(0, 0, 100, 24));
+        // Border, project, then the sessions.
+        app.handle_mouse(click(75, 3)).await;
+        assert_eq!(app.active_session_id, Some(sid("a")));
+        assert_eq!((app.sidebar_index, app.focus), (1, Focus::MainArea));
+        assert_eq!(app.project, PathBuf::from("/tmp"));
+    }
+
+    #[tokio::test]
+    async fn killing_and_quitting_need_the_keyboard() {
+        let mut app = make_app();
+        add_fake_session(&mut app, "s1");
+        app.set_terminal_size(Rect::new(0, 0, 140, 24));
+        for column in 0..98 {
+            app.handle_mouse(click(column, 23)).await;
+            assert!(!app.should_quit && app.pending_kill.is_none());
+            app.close_diff();
+            app.focus = Focus::Sidebar;
+        }
+        // The hint for a new session was among them.
+        assert!(app.pending_launch.is_some());
+    }
+
+    #[tokio::test]
+    async fn the_first_message_names_a_session() {
+        let mut app = make_app();
+        for id in ["s1", "s2"] {
+            add_fake_session(&mut app, id);
+            app.session_manager.get_mut(&sid(id)).unwrap().unnamed = true;
+        }
+        let mut say = |id: &str, text: &str| {
+            let mut event = make_hook(id, HookEventName::UserPromptSubmit);
+            event.prompt = Some(text.to_string());
+            app.handle_hook_event(event);
+            app.session_manager.get(&sid(id)).unwrap().nickname.clone()
+        };
+        assert_eq!(say("s1", "???"), "test");
+        assert_eq!(say("s1", "Fix the build"), "fix-build");
+        assert_eq!(say("s1", "Now the tests"), "fix-build");
+        assert_eq!(say("s2", "fix build"), "fix-build-2");
     }
 
     #[tokio::test]
@@ -888,7 +2090,6 @@ mod tests {
 
     #[test]
     fn app_with_sessions() {
-        use crate::session::model::SessionStatus;
         let mut app = make_app();
         add_fake_session(&mut app, "s1");
         add_fake_session(&mut app, "s2");
@@ -916,16 +2117,41 @@ mod tests {
         let mut app = make_app();
         add_fake_session(&mut app, "s1");
         app.focus = Focus::Dialog;
-        app.dialog.visible = true;
-        app.dialog.nickname.set("new-task".into());
+        app.dialog.open(vec!["/code/herald".into()], std::path::Path::new(""));
         let output = render_app(&app);
         insta::assert_snapshot!(output);
     }
 
+    #[tokio::test]
+    async fn clicking_a_hint_keeps_the_comment_being_written() {
+        for hint in 0..5 {
+            let dir = tempfile::tempdir().unwrap();
+            crate::diff::load::tests::sh(dir.path(), "git init -q; echo hello > a.txt");
+            let mut app = app_with_events();
+            add_fake_session(&mut app, "s1");
+            app.session_manager.get_mut(&sid("s1")).unwrap().working_dir = dir.path().into();
+            app.handle_key(KeyEvent::from(KeyCode::Char('v'))).await;
+            receive_diff(&mut app).await;
+            app.set_terminal_size(Rect::new(0, 0, 160, 24));
+            for c in "cmy note".chars() {
+                app.handle_key(KeyEvent::from(KeyCode::Char(c))).await;
+            }
+            let column = (0..112)
+                .find(|&x| app.with_status_bar(|bar| bar.hint_at(x)) == Some(hint))
+                .unwrap();
+            app.handle_mouse(click(column, 23)).await;
+            let comments = match &app.diff {
+                Some(view) => view.comments(),
+                None => &app.unsent_comments[&sid("s1")],
+            };
+            assert_eq!(comments[0].text, "my note");
+        }
+    }
+
     // ── Scroll tests ────────────────��──────────────────────────
 
-    #[test]
-    fn mouse_scroll_up_increments_offset() {
+    #[tokio::test]
+    async fn mouse_scroll_up_increments_offset() {
         let mut app = make_app();
         app.focus = Focus::MainArea;
         let mouse = MouseEvent {
@@ -934,14 +2160,14 @@ mod tests {
             row: 0,
             modifiers: KeyModifiers::NONE,
         };
-        app.handle_mouse(mouse);
+        app.handle_mouse(mouse).await;
         assert_eq!(app.scroll_offset, 3);
-        app.handle_mouse(mouse);
+        app.handle_mouse(mouse).await;
         assert_eq!(app.scroll_offset, 6);
     }
 
-    #[test]
-    fn mouse_scroll_down_decrements_offset() {
+    #[tokio::test]
+    async fn mouse_scroll_down_decrements_offset() {
         let mut app = make_app();
         app.focus = Focus::MainArea;
         app.scroll_offset = 10;
@@ -951,12 +2177,12 @@ mod tests {
             row: 0,
             modifiers: KeyModifiers::NONE,
         };
-        app.handle_mouse(mouse);
+        app.handle_mouse(mouse).await;
         assert_eq!(app.scroll_offset, 7);
     }
 
-    #[test]
-    fn mouse_scroll_down_saturates_at_zero() {
+    #[tokio::test]
+    async fn mouse_scroll_down_saturates_at_zero() {
         let mut app = make_app();
         app.focus = Focus::MainArea;
         app.scroll_offset = 1;
@@ -966,12 +2192,12 @@ mod tests {
             row: 0,
             modifiers: KeyModifiers::NONE,
         };
-        app.handle_mouse(mouse);
+        app.handle_mouse(mouse).await;
         assert_eq!(app.scroll_offset, 0);
     }
 
-    #[test]
-    fn mouse_scroll_ignored_in_sidebar() {
+    #[tokio::test]
+    async fn mouse_scroll_ignored_in_sidebar() {
         let mut app = make_app();
         app.focus = Focus::Sidebar;
         let mouse = MouseEvent {
@@ -980,7 +2206,7 @@ mod tests {
             row: 0,
             modifiers: KeyModifiers::NONE,
         };
-        app.handle_mouse(mouse);
+        app.handle_mouse(mouse).await;
         assert_eq!(app.scroll_offset, 0);
     }
 
@@ -1011,5 +2237,190 @@ mod tests {
         app.scroll_offset = 10;
         app.handle_key(KeyEvent::from(KeyCode::PageDown)).await;
         assert_eq!(app.scroll_offset, 5);
+    }
+
+    // ── Diff view tests ─────────────────────────────────────────
+
+    fn app_with_events() -> App {
+        let mut app = make_app();
+        let (tx, rx) = mpsc::unbounded_channel();
+        app.event_tx = Some(tx);
+        app.event_rx = rx;
+        app.set_terminal_size(Rect::new(0, 0, 100, 24));
+        app
+    }
+
+    async fn receive_diff(app: &mut App) {
+        match app.event_rx.recv().await {
+            Some(crate::AppEvent::Diff { id, request, result }) => {
+                app.handle_diff_loaded(&id, request, result)
+            }
+            _ => panic!("expected a diff"),
+        }
+    }
+
+    #[tokio::test]
+    async fn diff_opens_updates_and_closes() {
+        let dir = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(dir.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        std::fs::write(dir.path().join("first.txt"), "hello").unwrap();
+
+        let mut app = app_with_events();
+        add_fake_session(&mut app, "s1");
+        app.session_manager.get_mut(&sid("s1")).unwrap().working_dir = dir.path().into();
+        app.handle_key(KeyEvent::from(KeyCode::Char('v'))).await;
+        assert_eq!(app.focus, Focus::Diff);
+        receive_diff(&mut app).await;
+        assert!(render_app(&app).contains("first.txt"));
+
+        // The session writes another file while the view is open.
+        std::fs::write(dir.path().join("second.txt"), "hello").unwrap();
+        app.last_keypress = Instant::now() - Duration::from_secs(10);
+        app.handle_hook_event(make_hook("s1", HookEventName::PostToolUse));
+        receive_diff(&mut app).await;
+        assert!(render_app(&app).contains("second.txt"));
+
+        // Needing attention does not take the view away.
+        app.handle_hook_event(make_hook("s1", HookEventName::PermissionRequest));
+        assert_eq!(app.focus, Focus::Diff);
+
+        app.handle_key(KeyEvent::from(KeyCode::Esc)).await;
+        assert_eq!(app.focus, Focus::Sidebar);
+        assert!(!render_app(&app).contains("first.txt"));
+    }
+
+    #[tokio::test]
+    async fn diff_without_sessions_does_nothing() {
+        let mut app = app_with_events();
+        app.handle_key(KeyEvent::from(KeyCode::Char('v'))).await;
+        assert_eq!(app.focus, Focus::Sidebar);
+    }
+
+    #[test]
+    fn resolve_dir_needs_an_existing_directory() {
+        let here = std::env::current_dir().unwrap();
+        assert_eq!(resolve_dir(".").unwrap(), here);
+        assert_eq!(resolve_dir("src").unwrap(), here.join("src"));
+        assert_eq!(resolve_dir(" /tmp ").unwrap(), PathBuf::from("/tmp"));
+        assert_eq!(resolve_dir("~").unwrap(), dirs::home_dir().unwrap());
+        for bad in ["", "~/no such directory", "missing", "Cargo.toml", "~nobody"] {
+            assert!(resolve_dir(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn long_prompts_are_cut_between_characters() {
+        let mut app = make_app();
+        add_fake_session(&mut app, "s1");
+        app.active_session_id = Some(sid("s1"));
+        let prompt = "é".repeat(39) + "——";
+        app.session_manager.get_mut(&sid("s1")).unwrap().prompt = prompt;
+        app.render(Rect::new(0, 0, 200, 24), &mut Buffer::empty(Rect::new(0, 0, 200, 24)));
+        app.session_manager.get_mut(&sid("s1")).unwrap().prompt = "é".repeat(40);
+        let area = Rect::new(0, 0, 200, 24);
+        let mut buf = Buffer::empty(area);
+        app.render(area, &mut buf);
+        let text = crate::tui::test_helpers::buffer_to_string(&buf);
+        assert!(text.contains(&format!("\"{}\"", "é".repeat(40))), "{text}");
+    }
+
+    #[tokio::test]
+    async fn dismissed_session_can_ask_for_attention_again() {
+        let mut app = make_app();
+        add_fake_session(&mut app, "s1");
+        app.handle_hook_event(make_hook("s1", HookEventName::Stop));
+        app.focus = Focus::Sidebar;
+        app.handle_key(KeyEvent::from(KeyCode::Char('d'))).await;
+        assert!(app.attention_queue.is_empty());
+        app.handle_hook_event(make_hook("s1", HookEventName::PermissionRequest));
+        assert_eq!(app.attention_queue.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn unsent_comments_survive_closing_the_diff() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::diff::load::tests::sh(dir.path(), "git init -q; echo hello > a.txt");
+        let mut app = app_with_events();
+        add_fake_session(&mut app, "s1");
+        app.session_manager.get_mut(&sid("s1")).unwrap().working_dir = dir.path().into();
+        let press = |c| KeyEvent::from(c);
+        app.handle_key(press(KeyCode::Char('v'))).await;
+        receive_diff(&mut app).await;
+        app.handle_key(press(KeyCode::Char('s'))).await;
+        assert!(render_app(&app).contains("No comments to send"));
+        // `q` is text while a comment is being written.
+        for c in "cq".chars() {
+            app.handle_key(press(KeyCode::Char(c))).await;
+        }
+        app.handle_paste("uote\nit\n");
+        app.handle_key(press(KeyCode::Enter)).await;
+        app.handle_key(press(KeyCode::Esc)).await;
+        assert_eq!(app.focus, Focus::Sidebar);
+
+        app.handle_key(press(KeyCode::Char('v'))).await;
+        receive_diff(&mut app).await;
+        assert!(render_app(&app).contains("quote it"));
+
+        // They are not inserted before the user has seen the session.
+        app.handle_key(press(KeyCode::Char('s'))).await;
+        assert_eq!(app.focus, Focus::MainArea);
+        assert_eq!(app.waiting_comments().len(), 1);
+        assert!(render_app(&app).contains("C-s:insert"));
+    }
+
+    #[test]
+    fn reminders_do_not_clear_what_the_session_waits_for() {
+        let mut app = make_app();
+        add_fake_session(&mut app, "s1");
+        app.handle_hook_event(make_hook("s1", HookEventName::PermissionRequest));
+        let mut reminder = make_hook("s1", HookEventName::Notification);
+        reminder.notification_type = Some("permission_prompt".into());
+        app.handle_hook_event(reminder);
+        assert_eq!(app.attention_queue.len(), 1);
+        assert!(render_app(&app).contains("needs input"));
+
+        app.handle_hook_event(make_hook("s1", HookEventName::Notification));
+        assert!(app.attention_queue.is_empty());
+    }
+
+    #[test]
+    fn prompts_announced_only_by_a_notification_ask_for_attention() {
+        for (kind, asks) in [
+            ("permission_prompt", true),
+            ("elicitation_dialog", true),
+            ("elicitation_url_dialog", true),
+            ("agent_needs_input", true),
+            ("idle_prompt", false),
+            ("auth_success", false),
+        ] {
+            let mut app = make_app();
+            add_fake_session(&mut app, "s1");
+            app.handle_hook_event(make_hook("s1", HookEventName::PreToolUse));
+            let mut event = make_hook("s1", HookEventName::Notification);
+            event.tool_name = None;
+            event.notification_type = Some(kind.into());
+            app.handle_hook_event(event);
+            assert_eq!(app.attention_queue.len(), asks as usize, "{kind}");
+            assert_eq!(render_app(&app).contains("needs input"), asks, "{kind}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_dismissed_prompt_stays_dismissed() {
+        let mut app = make_app();
+        add_fake_session(&mut app, "s1");
+        app.handle_hook_event(make_hook("s1", HookEventName::PermissionRequest));
+        app.focus = Focus::Sidebar;
+        app.handle_key(KeyEvent::from(KeyCode::Char('d'))).await;
+        assert!(!render_app(&app).contains("needs input"));
+        let mut reminder = make_hook("s1", HookEventName::Notification);
+        reminder.notification_type = Some("permission_prompt".into());
+        app.handle_hook_event(reminder);
+        assert!(!render_app(&app).contains("needs input"));
     }
 }

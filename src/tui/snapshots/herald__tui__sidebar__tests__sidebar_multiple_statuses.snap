@@ -3,7 +3,7 @@ source: src/tui/sidebar.rs
 expression: output
 ---
 ┌ Sessions (5) ──────────────┐
-│ ○ starting [starting]      │
+│ ○ starting [ready]         │
 │ ◐ running [running]        │
 │▸● needs-input [needs input]│
 │ ✓ stopped [stopped]        │
