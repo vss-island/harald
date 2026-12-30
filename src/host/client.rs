@@ -65,7 +65,8 @@ pub fn launch(spec: &HostSpec, paths: &HostPaths, notify: Notify) -> Result<Host
 
 fn start_host(exe: &std::path::Path, paths: &HostPaths) -> Result<()> {
     let log = std::fs::File::create(&paths.log).context("creating session log")?;
-    let mut child = Command::new(exe)
+    let mut command = Command::new(exe);
+    let mut child = crate::with_user_umask(&mut command)
         .arg(HOST_SUBCOMMAND)
         .arg(&paths.spec)
         .stdin(Stdio::null())
@@ -90,6 +91,11 @@ fn start_host(exe: &std::path::Path, paths: &HostPaths) -> Result<()> {
     // Reap the host if it ends while this Herald is still running.
     std::thread::spawn(move || child.wait());
     Ok(())
+}
+
+/// Whether a failed connection means that no host is listening any more.
+pub fn host_is_gone(e: &std::io::Error) -> bool {
+    matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused)
 }
 
 fn open(shared: &Shared) -> std::io::Result<UnixStream> {
@@ -145,7 +151,7 @@ impl HostClient {
         Ok(Self { shared, requests })
     }
 
-    /// A session whose host no longer exists. It can only be removed.
+    /// A session whose host cannot be reached. It can only be removed.
     pub fn lost(paths: &HostPaths, message: &str) -> Self {
         let shared = Self::new_shared(paths, (80, 24), LinkState::Lost, Arc::new(|| {}));
         shared.screen.lock().unwrap().feed(message.as_bytes());
@@ -178,24 +184,28 @@ impl HostClient {
     }
 
     /// End the program and its host, and wait until both are gone.
-    pub async fn kill(&self) {
-        self.shared.closing.store(true, Ordering::Release);
-        if self.state() != LinkState::Lost {
-            let _ = self.requests.send(Request::Kill);
-            let deadline = Instant::now() + KILL_TIMEOUT;
-            while self.shared.paths.socket.exists() {
-                if Instant::now() > deadline {
-                    // Keep the files: they are the only way back to it.
-                    tracing::error!(
-                        socket = %self.shared.paths.socket.display(),
-                        "session process did not stop in time"
-                    );
-                    return;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
+    ///
+    /// After an error the session may still be running, and stays usable.
+    pub async fn kill(&self) -> Result<()> {
+        // Uses its own connection, because the usual one may be broken.
+        let deadline = Instant::now() + KILL_TIMEOUT;
+        let connection = match open(&self.shared) {
+            Ok(mut stream) => {
+                Request::Kill.write(&mut stream).context("asking the session to stop")?;
+                Some(stream)
             }
+            Err(e) if host_is_gone(&e) => None,
+            Err(e) => return Err(e).context("connecting to the session process"),
+        };
+        while connection.is_some() && self.shared.paths.socket.exists() {
+            if Instant::now() > deadline {
+                anyhow::bail!("the session process did not stop in time");
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        self.shared.closing.store(true, Ordering::Release);
         self.shared.paths.remove();
+        Ok(())
     }
 }
 
@@ -225,11 +235,16 @@ impl Shared {
 
     fn receive(&self, mut stream: UnixStream) {
         loop {
+            let connected = Instant::now();
             while let Ok(event) = Event::read(&mut stream) {
                 self.apply(event);
             }
             if self.closing.load(Ordering::Acquire) {
                 return;
+            }
+            // Do not spin if every new connection ends at once.
+            if connected.elapsed() < Duration::from_secs(1) {
+                std::thread::sleep(Duration::from_millis(200));
             }
             // The host drops a client that falls too far behind. Connect again
             // and carry on from its snapshot.
@@ -250,9 +265,7 @@ impl Shared {
                     *self.stream.lock().unwrap() = stream.try_clone().ok();
                     return Some(stream);
                 }
-                Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => {
-                    return None;
-                }
+                Err(e) if host_is_gone(&e) => return None,
                 Err(_) => std::thread::sleep(Duration::from_millis(50)),
             }
         }

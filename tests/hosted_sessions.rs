@@ -212,3 +212,118 @@ fn quitting_keeps_the_session_and_its_exit_is_shown() {
     herald.send("x");
     herald.wait_for("Press 'n'");
 }
+
+/// Run a shell command in `dir` and return what it prints.
+fn sh(dir: &Path, script: &str) -> String {
+    let out = std::process::Command::new("sh")
+        .args(["-c", script])
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+fn replace_claude(home: &Path, script: &str) {
+    std::fs::write(home.join("bin/claude"), script).unwrap();
+}
+
+/// A program that names itself in a file and never ends by itself.
+const NAMED_CLAUDE: &str = "#!/bin/sh\necho $$ > \"$HOME/pid\"\necho ready\nwhile :; do sleep 1; done\n";
+
+#[test]
+fn files_the_program_creates_have_normal_permissions() {
+    let home = home();
+    replace_claude(home.path(), "#!/bin/sh\ntouch made\necho \"umask: $(umask)\"\nexec cat\n");
+    let expected = sh(home.path(), "umask");
+    let mut herald = Herald::start(home.path());
+    herald.new_session("demo", "do it");
+    herald.wait_for("umask: ");
+    herald.wait_for(&format!("umask: {expected}"));
+    assert_ne!(expected, "0077", "this test needs an ordinary umask");
+}
+
+#[test]
+fn launch_needs_a_real_directory_and_survives_any_prompt() {
+    let home = home();
+    std::fs::create_dir(home.path().join("proj")).unwrap();
+    replace_claude(home.path(), "#!/bin/sh\necho \"cwd: $(basename \"$PWD\").\"\nexec cat\n");
+    let mut herald = Herald::start(home.path());
+    herald.wait_for("SIDEBAR");
+    herald.send("n");
+    herald.wait_for("NEW SESSION");
+    herald.send("demo\r\r");
+    herald.send(&"\x7f".repeat(80));
+    herald.send("missing\r");
+    herald.wait_for(":launch");
+    let prompt = "a".repeat(38) + "—— rest of it";
+    herald.send(&format!("\x1b[200~{prompt}\x1b[201~"));
+    herald.wait_for("rest of it");
+    herald.send("\r");
+    herald.wait_for("Not a directory: \"missing\"");
+    // The dialog is still there, at the directory. A relative path works too.
+    herald.send(&"\x7f".repeat(7));
+    herald.send("proj\r");
+    herald.wait_for(":launch");
+    herald.send("\r");
+    herald.wait_for("cwd: proj.");
+    drop(herald);
+    Herald::start(home.path()).wait_for("cwd: proj.");
+}
+
+#[test]
+fn a_failed_kill_keeps_the_worktree() {
+    let home = home();
+    replace_claude(home.path(), NAMED_CLAUDE);
+    sh(
+        home.path(),
+        "git init -q . && git -c user.name=a -c user.email=a@b commit -q --allow-empty -m x",
+    );
+    let mut herald = Herald::start(home.path());
+    herald.wait_for("SIDEBAR");
+    herald.send("n");
+    herald.wait_for("NEW SESSION");
+    herald.send("demo\r\r\r \r");
+    herald.wait_for(":launch");
+    herald.send("do it\r");
+    herald.wait_for("ready");
+    let worktrees = || sh(home.path(), "git worktree list").lines().count();
+    assert_eq!(worktrees(), 2);
+
+    let program = std::fs::read_to_string(home.path().join("pid")).unwrap();
+    let program = program.trim();
+    let host = sh(home.path(), &format!("ps -o ppid= -p {program}"));
+    sh(home.path(), &format!("kill -STOP {host}"));
+    herald.send("\x07");
+    herald.wait_for("SIDEBAR");
+    herald.send("x");
+    herald.wait_for("Not killed");
+    herald.wait_for("demo");
+    assert_eq!(worktrees(), 2);
+
+    // Once the host responds again, it can be killed as usual.
+    sh(home.path(), &format!("kill -CONT {host}"));
+    herald.wait_for("stopped");
+    herald.send("x");
+    herald.wait_for("Press 'n'");
+    assert_eq!(sh(home.path(), &format!("ps -o pid= -p {program}")), "");
+}
+
+#[test]
+fn an_ended_session_stops_asking_for_attention() {
+    let home = home();
+    let mut herald = Herald::start(home.path());
+    herald.new_session("demo", "do it");
+    herald.wait_for("args:");
+    let socket = sh(home.path(), "ls r/herald/*.sock");
+    let id = Path::new(&socket).file_stem().unwrap().to_str().unwrap().to_string();
+    let event = format!(
+        r#"{{"session_id":"{id}","hook_event_name":"PermissionRequest","tool_name":"Edit"}}"#
+    );
+    let mut stream = std::os::unix::net::UnixStream::connect(home.path().join(&socket)).unwrap();
+    stream.write_all(format!("{event}\n").as_bytes()).unwrap();
+    drop(stream);
+    herald.wait_for("1 need attention");
+    herald.send("quit\r");
+    herald.wait_for("stopped");
+    herald.wait_for("all clear");
+}

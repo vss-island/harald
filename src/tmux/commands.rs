@@ -13,7 +13,12 @@ pub struct TmuxOutput {
 /// Run a tmux command on the blocking thread pool (safe from async context).
 async fn run_tmux(args: Vec<String>) -> Result<TmuxOutput> {
     tokio::task::spawn_blocking(move || {
-        let output = Command::new("tmux")
+        let mut command = Command::new("tmux");
+        if args.first().is_some_and(|a| a == "new-session") {
+            // This may start the tmux server, whose umask every pane inherits.
+            crate::with_user_umask(&mut command);
+        }
+        let output = command
             .args(&args)
             .output()
             .context("failed to execute tmux")?;

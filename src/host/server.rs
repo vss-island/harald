@@ -62,11 +62,11 @@ fn pty_size(cols: u16, rows: u16) -> PtySize {
 /// Entry point of the `__host` subcommand.
 pub fn run(spec_path: &Path) -> Result<()> {
     // Leave the terminal Herald runs in, so closing it does not end the session.
-    // SAFETY: both calls only affect this process and have no preconditions.
+    // SAFETY: this only affects this process and has no preconditions.
     unsafe {
         libc::setsid();
-        libc::umask(0o077);
     }
+    crate::keep_files_private();
     let spec = HostSpec::load(spec_path)?;
     let paths = HostPaths::from_spec(spec_path);
     let _ = std::env::set_current_dir("/");
@@ -142,10 +142,16 @@ struct Program {
 }
 
 fn start_program(spec: &HostSpec) -> Result<Program> {
+    // Without this check the program would quietly start in the home directory.
+    if !spec.cwd.is_dir() {
+        anyhow::bail!("{} is not a directory", spec.cwd.display());
+    }
     let pair = native_pty_system().openpty(pty_size(spec.cols, spec.rows))?;
     let mut cmd = CommandBuilder::new(&spec.program);
     cmd.args(&spec.args);
     cmd.cwd(&spec.cwd);
+    // The host keeps its own files private, but not those the program creates.
+    cmd.umask(crate::user_umask());
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
     // The program is not inside the tmux Herald may have been started from.

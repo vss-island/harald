@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ```bash
 cargo build --release          # Build optimized binary at ./target/release/herald
 cargo run                      # Debug build + run
-cargo test                     # All 177 tests (~0.06s)
+cargo test                     # All tests
 cargo test queue::             # Run tests for a specific module
 cargo test test_debounce       # Run a single test by name
 cargo test -- --test-threads=1 # Serial execution (useful for debugging)

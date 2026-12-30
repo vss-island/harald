@@ -84,7 +84,7 @@ async fn session_outlives_its_client() {
     wait_for_text(&second, "then two");
     assert_eq!(second.state(), LinkState::Running);
 
-    second.kill().await;
+    second.kill().await.unwrap();
     assert!(!paths.spec.exists());
     assert!(!paths.socket.exists());
 }
@@ -102,7 +102,7 @@ async fn control_c_interrupts_the_program() {
     let late = connect(&paths, (40, 10));
     wait_until("exit", || late.state() == LinkState::Exited(7));
     assert!(text(&late).contains("interrupted"));
-    late.kill().await;
+    late.kill().await.unwrap();
 }
 
 #[tokio::test]
@@ -115,7 +115,7 @@ async fn resize_reaches_the_program_and_other_clients() {
     b.resize(70, 20);
     wait_for_text(&a, "20 70");
     assert_eq!(a.screen().size(), (70, 20));
-    b.kill().await;
+    b.kill().await.unwrap();
 }
 
 #[tokio::test]
@@ -129,7 +129,7 @@ async fn program_query_is_answered_once_without_a_client() {
     let client = connect(&paths, (40, 10));
     wait_for_text(&client, "done");
     assert!(text(&client).contains("[   1   ;   3   R"), "{}", text(&client));
-    client.kill().await;
+    client.kill().await.unwrap();
 }
 
 #[tokio::test]
@@ -148,7 +148,7 @@ async fn slow_client_does_not_stall_the_program() {
     client.send_input(b"\r".to_vec());
     wait_for_text(&client, "finished");
     assert_eq!(client.state(), LinkState::Running);
-    client.kill().await;
+    client.kill().await.unwrap();
 }
 
 #[tokio::test]
@@ -165,7 +165,7 @@ async fn kill_forces_a_program_that_ignores_signals() {
         .unwrap()
         .parse()
         .unwrap();
-    client.kill().await;
+    client.kill().await.unwrap();
     assert!(!paths.socket.exists());
     // SAFETY: signal 0 only checks whether the process exists.
     wait_until("the process to go", || unsafe { libc::kill(pid, 0) } != 0);
@@ -181,7 +181,7 @@ async fn missing_program_is_reported_on_the_screen() {
     let client = connect(&paths, (40, 10));
     wait_until("exit", || client.state() == LinkState::Exited(127));
     assert!(text(&client).contains("Could not start"));
-    client.kill().await;
+    client.kill().await.unwrap();
 }
 
 #[test]
