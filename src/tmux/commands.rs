@@ -18,7 +18,10 @@ async fn run_tmux(args: Vec<String>) -> Result<TmuxOutput> {
             // This may start the tmux server, whose umask every pane inherits.
             crate::with_user_umask(&mut command);
         }
+        // Without -u and a UTF-8 locale, tmux replaces the tabs that separate
+        // fields with underscores, and running sessions are not found again.
         let output = command
+            .arg("-u")
             .args(&args)
             .output()
             .context("failed to execute tmux")?;

@@ -24,7 +24,7 @@ Herald lets you run multiple Claude Code sessions from a single terminal. It mon
 
 ## Features
 
-- **Session management** — Launch, kill, and rename Claude Code sessions from a unified dashboard
+- **Session management** — Launch and kill Claude Code sessions from a unified dashboard
 - **Live sidebar** — See all sessions at a glance with color-coded status indicators (running, permission needed, error, done)
 - **Priority-based attention queue** — Errors surface first, then permission prompts, then completions
 - **Auto-switch** — When you're idle, Herald automatically brings the most critical session to the foreground
@@ -36,9 +36,8 @@ Herald lets you run multiple Claude Code sessions from a single terminal. It mon
 
 - **tmux** 3.0+ — `brew install tmux` (macOS) or `apt install tmux` (Linux). Not needed with the [native backend](#running-without-tmux)
 - **Claude Code** CLI — `claude` must be available in your PATH
+- **Python 3** — passes events from Claude Code to Herald
 - **Rust** 1.92+ — only needed to build from source
-
-Optional: Python 3 or jq improve hook script reliability, but a bash fallback handles both.
 
 ## Quick Start
 
