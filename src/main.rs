@@ -1,5 +1,6 @@
 mod app;
 mod config;
+mod diff;
 mod events;
 mod host;
 mod input;
@@ -37,6 +38,12 @@ enum AppEvent {
     Resize,
     /// A session Herald hosts itself has new output or has ended.
     Session(session::model::SessionId),
+    /// A session's changes were loaded for the diff view.
+    Diff {
+        id: session::model::SessionId,
+        request: u64,
+        result: Result<diff::load::LoadedDiff, String>,
+    },
 }
 
 /// Get the current user's UID.
@@ -451,6 +458,9 @@ async fn run_loop(
                     }
                     Some(AppEvent::Paste(text)) => app.handle_paste(&text),
                     Some(AppEvent::Resize) => {}
+                    Some(AppEvent::Diff { id, request, result }) => {
+                        app.handle_diff_loaded(&id, request, result);
+                    }
                     Some(AppEvent::Session(id)) => {
                         redraw = app.handle_session_update(&id);
                         output_pending |= redraw;

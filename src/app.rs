@@ -8,9 +8,11 @@ use ratatui::layout::Rect;
 use ratatui::widgets::Widget;
 use tokio::sync::mpsc;
 
-use crate::config::{self, DialogKeys, KeyBindings, SidebarKeys};
+use crate::config::{self, DialogKeys, DiffKeys, KeyBindings, SidebarKeys};
+use crate::diff::load::{self, LoadedDiff};
+use crate::diff::view::{DiffView, Move};
 use crate::events::queue::AttentionQueue;
-use crate::events::types::HookEvent;
+use crate::events::types::{HookEvent, HookEventName};
 use crate::input::batcher::KeyBatcher;
 use crate::host::client::{HostClient, LinkState};
 use crate::input::term_keys;
@@ -30,6 +32,8 @@ pub enum Focus {
     Sidebar,
     MainArea,
     Dialog,
+    /// The changes of a session, drawn over the main area.
+    Diff,
 }
 
 /// Resolved sidebar key action.
@@ -43,6 +47,7 @@ enum SidebarAction {
     SwitchToMain,
     Dismiss,
     KillSession,
+    ViewDiff,
 }
 
 fn resolve_sidebar_action(key: &KeyEvent, kb: &SidebarKeys) -> Option<SidebarAction> {
@@ -56,6 +61,35 @@ fn resolve_sidebar_action(key: &KeyEvent, kb: &SidebarKeys) -> Option<SidebarAct
         (&kb.switch_to_main, SidebarAction::SwitchToMain),
         (&kb.dismiss, SidebarAction::Dismiss),
         (&kb.kill_session, SidebarAction::KillSession),
+        (&kb.view_diff, SidebarAction::ViewDiff),
+    ];
+    bindings.iter()
+        .find(|(keys, _)| config::key_matches(key, keys))
+        .map(|(_, action)| *action)
+}
+
+/// Resolved diff view key action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DiffAction {
+    Close,
+    Move(Move),
+    SwitchScope,
+    Refresh,
+}
+
+fn resolve_diff_action(key: &KeyEvent, dk: &DiffKeys) -> Option<DiffAction> {
+    let bindings: &[(&[KeyEvent], DiffAction)] = &[
+        (&dk.close, DiffAction::Close),
+        (&dk.move_down, DiffAction::Move(Move::Lines(1))),
+        (&dk.move_up, DiffAction::Move(Move::Lines(-1))),
+        (&dk.page_down, DiffAction::Move(Move::Pages(1))),
+        (&dk.page_up, DiffAction::Move(Move::Pages(-1))),
+        (&dk.next_file, DiffAction::Move(Move::NextFile)),
+        (&dk.previous_file, DiffAction::Move(Move::PreviousFile)),
+        (&dk.first_line, DiffAction::Move(Move::Start)),
+        (&dk.last_line, DiffAction::Move(Move::End)),
+        (&dk.switch_scope, DiffAction::SwitchScope),
+        (&dk.refresh, DiffAction::Refresh),
     ];
     bindings.iter()
         .find(|(keys, _)| config::key_matches(key, keys))
@@ -89,6 +123,8 @@ pub struct App {
     pub focus: Focus,
     pub sidebar_index: usize,
     pub dialog: NewSessionDialog,
+    /// Open while the focus is `Focus::Diff`.
+    diff: Option<DiffView>,
     pub last_keypress: Instant,
     pub should_quit: bool,
     pub runtime_dir: PathBuf,
@@ -128,6 +164,7 @@ impl App {
             focus: Focus::Sidebar,
             sidebar_index: 0,
             dialog: NewSessionDialog::default(),
+            diff: None,
             last_keypress: Instant::now(),
             should_quit: false,
             runtime_dir,
@@ -177,6 +214,15 @@ impl App {
             }
         }
 
+        // A finished tool call may have changed files.
+        let may_change_files = matches!(
+            event.hook_event_name,
+            HookEventName::PostToolUse | HookEventName::PostToolUseFailure | HookEventName::Stop
+        );
+        if may_change_files && self.diff.as_ref().is_some_and(|v| v.session_id == session_id) {
+            self.load_diff();
+        }
+
         // Auto-switch to highest priority session if user is idle
         if changed {
             self.try_auto_switch();
@@ -201,6 +247,9 @@ impl App {
     /// Fit sessions to a terminal of this size.
     pub fn set_terminal_size(&mut self, area: Rect) {
         self.pane_area = crate::tui::main_area::inner_area(content_area(area));
+        if let Some(view) = &mut self.diff {
+            view.set_height(self.pane_area.height);
+        }
         self.session_manager.set_pane_size(self.pane_area.width, self.pane_area.height);
     }
 
@@ -250,7 +299,7 @@ impl App {
     pub fn handle_paste(&mut self, text: &str) {
         self.last_keypress = Instant::now();
         match self.focus {
-            Focus::Sidebar => {}
+            Focus::Sidebar | Focus::Diff => {}
             Focus::Dialog => {
                 if let Some(input) = self.dialog.active_input() {
                     // Dialog fields hold a single line.
@@ -298,6 +347,7 @@ impl App {
         match self.focus {
             Focus::MainArea => self.handle_main_area_key(key),
             Focus::Dialog => self.handle_dialog_key(key).await,
+            Focus::Diff => self.handle_diff_key(key),
             Focus::Sidebar => self.handle_sidebar_key(key),
         }
     }
@@ -375,11 +425,93 @@ impl App {
                     self.pending_kill = Some(id);
                 }
             }
+            SidebarAction::ViewDiff => self.open_diff(),
+        }
+    }
+
+    /// Show what the selected session has changed.
+    fn open_diff(&mut self) {
+        let Some(id) = self.session_ids().get(self.sidebar_index).cloned() else {
+            return;
+        };
+        let Some(session) = self.session_manager.get(&id) else {
+            return;
+        };
+        let mut view = DiffView::new(id, session.nickname.clone());
+        view.set_height(self.pane_area.height);
+        self.diff = Some(view);
+        self.focus = Focus::Diff;
+        self.load_diff();
+    }
+
+    /// Load the open diff view's changes in the background.
+    fn load_diff(&mut self) {
+        let (Some(view), Some(tx)) = (&mut self.diff, &self.event_tx) else {
+            return;
+        };
+        let Some(session) = self.session_manager.get(&view.session_id) else {
+            return;
+        };
+        let Some(request) = view.begin_load() else {
+            return;
+        };
+        let dir = session.worktree_path.clone().unwrap_or_else(|| session.working_dir.clone());
+        let source = session.repo_path.clone();
+        let (scope, id, tx) = (view.scope(), view.session_id.clone(), tx.clone());
+        tokio::spawn(async move {
+            let result = load::load(&dir, source.as_deref(), scope)
+                .await
+                .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(crate::AppEvent::Diff { id, request, result });
+        });
+    }
+
+    pub fn handle_diff_loaded(
+        &mut self,
+        id: &SessionId,
+        request: u64,
+        result: Result<LoadedDiff, String>,
+    ) {
+        let reload = match &mut self.diff {
+            Some(view) if view.session_id == *id => view.finish_load(request, result),
+            _ => false,
+        };
+        if reload {
+            self.load_diff();
+        }
+    }
+
+    fn handle_diff_key(&mut self, key: KeyEvent) {
+        let Some(action) = resolve_diff_action(&key, &self.keybindings.diff) else {
+            return;
+        };
+        let Some(view) = &mut self.diff else {
+            return;
+        };
+        match action {
+            DiffAction::Close => {
+                self.diff = None;
+                self.focus = Focus::Sidebar;
+            }
+            DiffAction::Move(step) => view.move_cursor(step),
+            DiffAction::SwitchScope => {
+                view.toggle_scope();
+                self.load_diff();
+            }
+            DiffAction::Refresh => self.load_diff(),
         }
     }
 
     /// Handle a mouse event.
     pub fn handle_mouse(&mut self, mouse: MouseEvent) {
+        if let Some(view) = &mut self.diff {
+            match mouse.kind {
+                MouseEventKind::ScrollUp => view.move_cursor(Move::Lines(-3)),
+                MouseEventKind::ScrollDown => view.move_cursor(Move::Lines(3)),
+                _ => {}
+            }
+            return;
+        }
         if self.focus != Focus::MainArea {
             return;
         }
@@ -701,8 +833,9 @@ impl App {
         if self.focus == Focus::Dialog {
             return;
         }
-        // Don't auto-switch if user is in the main area (they chose to be there)
-        if self.focus == Focus::MainArea {
+        // Don't auto-switch if user is in the main area or reading a diff
+        // (they chose to be there)
+        if matches!(self.focus, Focus::MainArea | Focus::Diff) {
             return;
         }
         // Only auto-switch if user is idle
@@ -782,7 +915,9 @@ impl App {
         } else {
             "herald".to_string()
         };
-        if let Some(client) = self.active_hosted() {
+        if let Some(view) = &self.diff {
+            view.render(content_area, buf);
+        } else if let Some(client) = self.active_hosted() {
             client.clear_dirty();
             let mut screen = client.screen();
             HostedArea::new(&mut screen, &title).render(content_area, buf);
@@ -801,17 +936,30 @@ impl App {
             Focus::Sidebar => "SIDEBAR",
             Focus::MainArea => "TERMINAL",
             Focus::Dialog => "NEW SESSION",
+            Focus::Diff => "CHANGES",
         };
         let attention_count = self.attention_queue.entries_sorted().iter()
             .filter(|e| self.session_manager.get(&e.session_id).is_some())
             .count();
-        let hints = format!(
-            "{}:quit {}:new {}:kill {}:sidebar",
-            config::format_key(&self.keybindings.sidebar.quit[0]),
-            config::format_key(&self.keybindings.sidebar.new_session[0]),
-            config::format_key(&self.keybindings.sidebar.kill_session[0]),
-            config::format_key(&self.keybindings.main_area.return_to_sidebar[0]),
-        );
+        let hints = if self.focus == Focus::Diff {
+            let keys = &self.keybindings.diff;
+            format!(
+                "{}:close {}:scope {}/{}:file",
+                config::format_key(&keys.close[0]),
+                config::format_key(&keys.switch_scope[0]),
+                config::format_key(&keys.next_file[0]),
+                config::format_key(&keys.previous_file[0]),
+            )
+        } else {
+            format!(
+                "{}:quit {}:new {}:kill {}:changes {}:sidebar",
+                config::format_key(&self.keybindings.sidebar.quit[0]),
+                config::format_key(&self.keybindings.sidebar.new_session[0]),
+                config::format_key(&self.keybindings.sidebar.kill_session[0]),
+                config::format_key(&self.keybindings.sidebar.view_diff[0]),
+                config::format_key(&self.keybindings.main_area.return_to_sidebar[0]),
+            )
+        };
         let status_bar = crate::tui::status_bar::StatusBar::new(
             focus_label, self.session_manager.session_count(), attention_count, &hints,
         )
@@ -867,7 +1015,6 @@ fn short_path(path: &std::path::Path) -> String {
 mod tests {
     use super::*;
     use crossterm::event::KeyModifiers;
-    use crate::events::types::{HookEvent, HookEventName};
 
     fn test_registry() -> Arc<crate::provider::registry::ProviderRegistry> {
         let mut registry = crate::provider::registry::ProviderRegistry::new();
@@ -1202,6 +1349,68 @@ mod tests {
         app.scroll_offset = 10;
         app.handle_key(KeyEvent::from(KeyCode::PageDown)).await;
         assert_eq!(app.scroll_offset, 5);
+    }
+
+    // ── Diff view tests ─────────────────────────────────────────
+
+    fn app_with_events() -> App {
+        let mut app = make_app();
+        let (tx, rx) = mpsc::unbounded_channel();
+        app.event_tx = Some(tx);
+        app.event_rx = rx;
+        app.set_terminal_size(Rect::new(0, 0, 100, 24));
+        app
+    }
+
+    async fn receive_diff(app: &mut App) {
+        match app.event_rx.recv().await {
+            Some(crate::AppEvent::Diff { id, request, result }) => {
+                app.handle_diff_loaded(&id, request, result)
+            }
+            _ => panic!("expected a diff"),
+        }
+    }
+
+    #[tokio::test]
+    async fn diff_opens_updates_and_closes() {
+        let dir = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(dir.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        std::fs::write(dir.path().join("first.txt"), "hello").unwrap();
+
+        let mut app = app_with_events();
+        add_fake_session(&mut app, "s1");
+        app.session_manager.get_mut(&sid("s1")).unwrap().working_dir = dir.path().into();
+        app.handle_key(KeyEvent::from(KeyCode::Char('v'))).await;
+        assert_eq!(app.focus, Focus::Diff);
+        receive_diff(&mut app).await;
+        assert!(render_app(&app).contains("first.txt"));
+
+        // The session writes another file while the view is open.
+        std::fs::write(dir.path().join("second.txt"), "hello").unwrap();
+        app.last_keypress = Instant::now() - Duration::from_secs(10);
+        app.handle_hook_event(make_hook("s1", HookEventName::PostToolUse));
+        receive_diff(&mut app).await;
+        assert!(render_app(&app).contains("second.txt"));
+
+        // Needing attention does not take the view away.
+        app.handle_hook_event(make_hook("s1", HookEventName::PermissionRequest));
+        assert_eq!(app.focus, Focus::Diff);
+
+        app.handle_key(KeyEvent::from(KeyCode::Esc)).await;
+        assert_eq!(app.focus, Focus::Sidebar);
+        assert!(!render_app(&app).contains("first.txt"));
+    }
+
+    #[tokio::test]
+    async fn diff_without_sessions_does_nothing() {
+        let mut app = app_with_events();
+        app.handle_key(KeyEvent::from(KeyCode::Char('v'))).await;
+        assert_eq!(app.focus, Focus::Sidebar);
     }
 
     #[test]
