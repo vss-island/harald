@@ -83,6 +83,7 @@ pub struct SidebarSection {
 #[derive(Debug, Default, Deserialize)]
 pub struct MainAreaSection {
     pub return_to_sidebar: Option<OneOrMany>,
+    pub insert_comments: Option<OneOrMany>,
     pub scroll_up: Option<OneOrMany>,
     pub scroll_down: Option<OneOrMany>,
 }
@@ -107,6 +108,8 @@ pub struct DiffSection {
     pub last_line: Option<OneOrMany>,
     pub switch_scope: Option<OneOrMany>,
     pub refresh: Option<OneOrMany>,
+    pub comment: Option<OneOrMany>,
+    pub send_comments: Option<OneOrMany>,
 }
 
 /// Accepts either a single string or an array of strings in TOML.
@@ -153,6 +156,8 @@ pub struct SidebarKeys {
 #[derive(Debug, Clone)]
 pub struct MainAreaKeys {
     pub return_to_sidebar: Vec<KeyEvent>,
+    /// Only taken from the session while there are comments for it.
+    pub insert_comments: Vec<KeyEvent>,
     pub scroll_up: Vec<KeyEvent>,
     pub scroll_down: Vec<KeyEvent>,
 }
@@ -177,6 +182,8 @@ pub struct DiffKeys {
     pub last_line: Vec<KeyEvent>,
     pub switch_scope: Vec<KeyEvent>,
     pub refresh: Vec<KeyEvent>,
+    pub comment: Vec<KeyEvent>,
+    pub send_comments: Vec<KeyEvent>,
 }
 
 // ── Defaults (match current hardcoded behavior) ─────────────────────
@@ -214,6 +221,7 @@ impl Default for MainAreaKeys {
                 KeyCode::Char('g'),
                 KeyModifiers::CONTROL,
             )],
+            insert_comments: vec![KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL)],
             scroll_up: vec![
                 KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE),
                 KeyEvent::new(KeyCode::PageUp, KeyModifiers::SHIFT),
@@ -251,6 +259,8 @@ impl Default for DiffKeys {
             last_line: keys(&[KeyCode::Char('G'), KeyCode::End]),
             switch_scope: keys(&[KeyCode::Tab]),
             refresh: keys(&[KeyCode::Char('r')]),
+            comment: keys(&[KeyCode::Char('c')]),
+            send_comments: keys(&[KeyCode::Char('s')]),
         }
     }
 }
@@ -424,6 +434,10 @@ fn resolve_keybindings(keys: KeysSection) -> KeyBindings {
                 ma.return_to_sidebar,
                 defaults.main_area.return_to_sidebar,
             ),
+            insert_comments: resolve(
+                ma.insert_comments,
+                defaults.main_area.insert_comments,
+            ),
             scroll_up: resolve(ma.scroll_up, defaults.main_area.scroll_up),
             scroll_down: resolve(ma.scroll_down, defaults.main_area.scroll_down),
         },
@@ -444,6 +458,8 @@ fn resolve_keybindings(keys: KeysSection) -> KeyBindings {
             last_line: resolve(df.last_line, defaults.diff.last_line),
             switch_scope: resolve(df.switch_scope, defaults.diff.switch_scope),
             refresh: resolve(df.refresh, defaults.diff.refresh),
+            comment: resolve(df.comment, defaults.diff.comment),
+            send_comments: resolve(df.send_comments, defaults.diff.send_comments),
         },
     }
 }

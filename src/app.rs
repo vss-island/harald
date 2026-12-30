@@ -1,7 +1,9 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use anyhow::Context;
 use crossterm::event::{KeyCode, KeyEvent, MouseEvent, MouseEventKind};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -9,6 +11,7 @@ use ratatui::widgets::Widget;
 use tokio::sync::mpsc;
 
 use crate::config::{self, DialogKeys, DiffKeys, KeyBindings, SidebarKeys};
+use crate::diff::comment::{self, Comment};
 use crate::diff::load::{self, LoadedDiff};
 use crate::diff::view::{DiffView, Move};
 use crate::events::queue::AttentionQueue;
@@ -21,7 +24,7 @@ use crate::provider::registry::ProviderRegistry;
 use crate::session::manager::SessionManager;
 use crate::session::model::{SessionId, SessionStatus};
 use crate::session::state_machine::{self, SessionEvent};
-use crate::tui::dialogs::NewSessionDialog;
+use crate::tui::dialogs::{NewSessionDialog, TextInput};
 use crate::tui::layout;
 use crate::tui::main_area::{HostedArea, MainArea};
 use crate::tui::sidebar::Sidebar;
@@ -75,6 +78,8 @@ enum DiffAction {
     Move(Move),
     SwitchScope,
     Refresh,
+    Comment,
+    SendComments,
 }
 
 fn resolve_diff_action(key: &KeyEvent, dk: &DiffKeys) -> Option<DiffAction> {
@@ -90,6 +95,8 @@ fn resolve_diff_action(key: &KeyEvent, dk: &DiffKeys) -> Option<DiffAction> {
         (&dk.last_line, DiffAction::Move(Move::End)),
         (&dk.switch_scope, DiffAction::SwitchScope),
         (&dk.refresh, DiffAction::Refresh),
+        (&dk.comment, DiffAction::Comment),
+        (&dk.send_comments, DiffAction::SendComments),
     ];
     bindings.iter()
         .find(|(keys, _)| config::key_matches(key, keys))
@@ -125,6 +132,8 @@ pub struct App {
     pub dialog: NewSessionDialog,
     /// Open while the focus is `Focus::Diff`.
     diff: Option<DiffView>,
+    /// Comments that were not sent before their diff view was closed.
+    unsent_comments: HashMap<SessionId, Vec<Comment>>,
     pub last_keypress: Instant,
     pub should_quit: bool,
     pub runtime_dir: PathBuf,
@@ -165,6 +174,7 @@ impl App {
             sidebar_index: 0,
             dialog: NewSessionDialog::default(),
             diff: None,
+            unsent_comments: HashMap::new(),
             last_keypress: Instant::now(),
             should_quit: false,
             runtime_dir,
@@ -299,13 +309,15 @@ impl App {
     pub fn handle_paste(&mut self, text: &str) {
         self.last_keypress = Instant::now();
         match self.focus {
-            Focus::Sidebar | Focus::Diff => {}
+            Focus::Sidebar => {}
+            Focus::Diff => {
+                if let Some(input) = self.diff.as_mut().and_then(|v| v.comment_input()) {
+                    paste_into_field(input, text);
+                }
+            }
             Focus::Dialog => {
                 if let Some(input) = self.dialog.active_input() {
-                    // Dialog fields hold a single line.
-                    for c in text.trim_end().chars() {
-                        input.insert(if c.is_control() { ' ' } else { c });
-                    }
+                    paste_into_field(input, text);
                 }
             }
             Focus::MainArea => {
@@ -326,9 +338,9 @@ impl App {
                     .and_then(|id| self.session_manager.get(id))
                     .map(|s| s.tmux_pane_id.0.clone());
                 if let Some(pane) = pane {
-                    let text = text.replace("\r\n", "\r").replace('\n', "\r");
+                    let text = text.replace("\r\n", "\n");
                     tokio::spawn(async move {
-                        let _ = crate::tmux::commands::send_keys_literal(&pane, &text).await;
+                        let _ = crate::tmux::commands::paste(&pane, &text).await;
                     });
                 }
             }
@@ -345,7 +357,7 @@ impl App {
         self.last_keypress = Instant::now();
 
         match self.focus {
-            Focus::MainArea => self.handle_main_area_key(key),
+            Focus::MainArea => self.handle_main_area_key(key).await,
             Focus::Dialog => self.handle_dialog_key(key).await,
             Focus::Diff => self.handle_diff_key(key),
             Focus::Sidebar => self.handle_sidebar_key(key),
@@ -437,7 +449,8 @@ impl App {
         let Some(session) = self.session_manager.get(&id) else {
             return;
         };
-        let mut view = DiffView::new(id, session.nickname.clone());
+        let comments = self.unsent_comments.remove(&id).unwrap_or_default();
+        let mut view = DiffView::new(id, session.nickname.clone(), comments);
         view.set_height(self.pane_area.height);
         self.diff = Some(view);
         self.focus = Focus::Diff;
@@ -481,7 +494,87 @@ impl App {
         }
     }
 
+    /// Close the diff view, keeping comments for when it opens again.
+    fn close_diff(&mut self) {
+        if let Some(view) = self.diff.take() {
+            let id = view.session_id.clone();
+            let comments = view.into_comments();
+            if !comments.is_empty() {
+                self.unsent_comments.insert(id, comments);
+            }
+        }
+    }
+
+    /// Open the session that the comments are for.
+    ///
+    /// They are not inserted yet. The session may be asking a question, which
+    /// the text could answer, and only the user can reliably see that.
+    fn send_comments(&mut self) {
+        let Some(view) = &self.diff else { return };
+        if view.comments().is_empty() {
+            self.error = Some("No comments to send".to_string());
+            return;
+        }
+        let id = view.session_id.clone();
+        self.close_diff();
+        self.active_session_id = Some(id);
+        self.scroll_offset = 0;
+        self.focus = Focus::MainArea;
+    }
+
+    /// Comments waiting to be inserted into the session on screen.
+    fn waiting_comments(&self) -> &[Comment] {
+        let id = self.active_session_id.as_ref();
+        id.and_then(|id| self.unsent_comments.get(id)).map_or(&[], Vec::as_slice)
+    }
+
+    /// Put the comments in the prompt of the session on screen, for the user to
+    /// look over and submit.
+    async fn insert_comments(&mut self) {
+        let Some(id) = self.active_session_id.clone() else { return };
+        let prompt = comment::to_prompt(self.waiting_comments());
+        match self.insert_prompt(&id, &prompt).await {
+            Ok(()) => {
+                self.unsent_comments.remove(&id);
+            }
+            Err(e) => self.error = Some(format!("Not inserted: {e:#}")),
+        }
+    }
+
+    /// Paste text into a session without submitting it.
+    async fn insert_prompt(&mut self, id: &SessionId, text: &str) -> anyhow::Result<()> {
+        if self.has_ended(id) {
+            anyhow::bail!("the session has ended");
+        }
+        if let Some(client) = self.session_manager.hosted(id) {
+            let mut screen = client.screen();
+            // Without this mode, each line break would submit what came before.
+            if !screen.bracketed_paste() {
+                anyhow::bail!("the session is not ready");
+            }
+            screen.scroll_to_bottom();
+            client.send_input(term_keys::encode_paste(text, true));
+            return Ok(());
+        }
+        let session = self.session_manager.get(id).context("the session is gone")?;
+        let pane = session.tmux_pane_id.0.clone();
+        self.flush_key_batch();
+        self.scroll_offset = 0;
+        crate::tmux::commands::paste_prompt(&pane, text).await
+    }
+
     fn handle_diff_key(&mut self, key: KeyEvent) {
+        if let Some(input) = self.diff.as_mut().and_then(|v| v.comment_input()) {
+            let save = match key.code {
+                KeyCode::Enter => true,
+                KeyCode::Esc => false,
+                _ => return edit_text(input, &key),
+            };
+            if let Some(view) = &mut self.diff {
+                view.finish_comment(save);
+            }
+            return;
+        }
         let Some(action) = resolve_diff_action(&key, &self.keybindings.diff) else {
             return;
         };
@@ -490,9 +583,15 @@ impl App {
         };
         match action {
             DiffAction::Close => {
-                self.diff = None;
+                self.close_diff();
                 self.focus = Focus::Sidebar;
             }
+            DiffAction::Comment => {
+                if !view.start_comment() {
+                    self.error = Some("Choose a line or a file to comment on".to_string());
+                }
+            }
+            DiffAction::SendComments => self.send_comments(),
             DiffAction::Move(step) => view.move_cursor(step),
             DiffAction::SwitchScope => {
                 view.toggle_scope();
@@ -543,8 +642,14 @@ impl App {
         self.scroll(if up { 3 } else { -3 });
     }
 
-    fn handle_main_area_key(&mut self, key: KeyEvent) {
+    async fn handle_main_area_key(&mut self, key: KeyEvent) {
         // Configurable key returns to sidebar (default: Ctrl+G)
+        if !self.waiting_comments().is_empty()
+            && config::key_matches(&key, &self.keybindings.main_area.insert_comments)
+        {
+            self.insert_comments().await;
+            return;
+        }
         if config::key_matches(&key, &self.keybindings.main_area.return_to_sidebar) {
             self.flush_key_batch();
             self.focus = Focus::Sidebar;
@@ -707,16 +812,7 @@ impl App {
                     _ => {
                         // Standard text editing keys for text fields
                         if let Some(input) = self.dialog.active_input() {
-                            match key.code {
-                                KeyCode::Backspace => input.backspace(),
-                                KeyCode::Delete => input.delete(),
-                                KeyCode::Left => input.move_left(),
-                                KeyCode::Right => input.move_right(),
-                                KeyCode::Home => input.home(),
-                                KeyCode::End => input.end(),
-                                KeyCode::Char(c) => input.insert(c),
-                                _ => {}
-                            }
+                            edit_text(input, &key);
                         }
                     }
                 }
@@ -749,6 +845,7 @@ impl App {
             return;
         }
         self.attention_queue.remove(&id);
+        self.unsent_comments.remove(&id);
 
         // Fix active session and sidebar index
         if self.active_session_id.as_ref() == Some(&id) {
@@ -944,11 +1041,18 @@ impl App {
         let hints = if self.focus == Focus::Diff {
             let keys = &self.keybindings.diff;
             format!(
-                "{}:close {}:scope {}/{}:file",
+                "{}:close {}:comment {}:send {}:scope",
                 config::format_key(&keys.close[0]),
+                config::format_key(&keys.comment[0]),
+                config::format_key(&keys.send_comments[0]),
                 config::format_key(&keys.switch_scope[0]),
-                config::format_key(&keys.next_file[0]),
-                config::format_key(&keys.previous_file[0]),
+            )
+        } else if self.focus == Focus::MainArea && !self.waiting_comments().is_empty() {
+            let keys = &self.keybindings.main_area;
+            format!(
+                "{}:insert comments {}:sidebar",
+                config::format_key(&keys.insert_comments[0]),
+                config::format_key(&keys.return_to_sidebar[0]),
             )
         } else {
             format!(
@@ -965,6 +1069,27 @@ impl App {
         )
         .error(self.error.as_deref());
         Widget::render(status_bar, status_area, buf);
+    }
+}
+
+/// Apply a key press to a text field.
+fn edit_text(input: &mut TextInput, key: &KeyEvent) {
+    match key.code {
+        KeyCode::Backspace => input.backspace(),
+        KeyCode::Delete => input.delete(),
+        KeyCode::Left => input.move_left(),
+        KeyCode::Right => input.move_right(),
+        KeyCode::Home => input.home(),
+        KeyCode::End => input.end(),
+        KeyCode::Char(c) => input.insert(c),
+        _ => {}
+    }
+}
+
+/// Text fields hold a single line.
+fn paste_into_field(input: &mut TextInput, text: &str) {
+    for c in text.trim_end().chars() {
+        input.insert(if c.is_control() { ' ' } else { c });
     }
 }
 
@@ -1451,5 +1576,37 @@ mod tests {
         assert!(app.attention_queue.is_empty());
         app.handle_hook_event(make_hook("s1", HookEventName::PermissionRequest));
         assert_eq!(app.attention_queue.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn unsent_comments_survive_closing_the_diff() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::diff::load::tests::sh(dir.path(), "git init -q; echo hello > a.txt");
+        let mut app = app_with_events();
+        add_fake_session(&mut app, "s1");
+        app.session_manager.get_mut(&sid("s1")).unwrap().working_dir = dir.path().into();
+        let press = |c| KeyEvent::from(c);
+        app.handle_key(press(KeyCode::Char('v'))).await;
+        receive_diff(&mut app).await;
+        app.handle_key(press(KeyCode::Char('s'))).await;
+        assert!(render_app(&app).contains("No comments to send"));
+        // `q` is text while a comment is being written.
+        for c in "cq".chars() {
+            app.handle_key(press(KeyCode::Char(c))).await;
+        }
+        app.handle_paste("uote\nit\n");
+        app.handle_key(press(KeyCode::Enter)).await;
+        app.handle_key(press(KeyCode::Esc)).await;
+        assert_eq!(app.focus, Focus::Sidebar);
+
+        app.handle_key(press(KeyCode::Char('v'))).await;
+        receive_diff(&mut app).await;
+        assert!(render_app(&app).contains("quote it"));
+
+        // They are not inserted before the user has seen the session.
+        app.handle_key(press(KeyCode::Char('s'))).await;
+        assert_eq!(app.focus, Focus::MainArea);
+        assert_eq!(app.waiting_comments().len(), 1);
+        assert!(render_app(&app).contains("C-s:insert"));
     }
 }
