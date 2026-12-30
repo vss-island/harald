@@ -150,11 +150,11 @@ impl Drop for Scratch {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::diff::parse::FileStatus;
 
-    fn sh(dir: &Path, script: &str) -> String {
+    pub fn sh(dir: &Path, script: &str) -> String {
         let out = std::process::Command::new("sh")
             .args(["-ec", script])
             .current_dir(dir)

@@ -93,6 +93,8 @@ Press `v` in the sidebar to see what a session has changed, new files included. 
 | `g` / `G` | First or last line |
 | `Tab` | Switch between uncommitted changes and everything on the branch |
 | `r` | Refresh |
+| `c` | Comment on the line or file, or change its comment (save it empty to remove it) |
+| `s` | Put all comments in the session's prompt, ready to submit |
 | `Esc` / `q` / `v` | Close |
 
 The keys can be changed under `[keys.diff]` in `herald.toml`.

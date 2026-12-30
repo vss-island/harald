@@ -4,10 +4,13 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::{Block, Borders, Widget};
+use unicode_width::UnicodeWidthChar;
 
+use super::comment::{Anchor, Comment};
 use super::load::{LoadedDiff, Scope};
 use super::parse::{Diff, DiffLine, FileStatus, LineKind};
 use crate::session::model::SessionId;
+use crate::tui::dialogs::TextInput;
 
 /// Width of one line number column.
 const NUMBER_WIDTH: usize = 5;
@@ -37,6 +40,10 @@ pub struct DiffView {
     cursor: usize,
     top: usize,
     height: usize,
+    /// Not sent yet.
+    comments: Vec<Comment>,
+    /// The comment being written.
+    editing: Option<(Anchor, TextInput)>,
 }
 
 enum Content {
@@ -47,7 +54,7 @@ enum Content {
 }
 
 impl DiffView {
-    pub fn new(session_id: SessionId, session_name: String) -> Self {
+    pub fn new(session_id: SessionId, session_name: String, comments: Vec<Comment>) -> Self {
         Self {
             session_id,
             session_name,
@@ -59,6 +66,8 @@ impl DiffView {
             cursor: 0,
             top: 0,
             height: 1,
+            comments,
+            editing: None,
         }
     }
 
@@ -98,6 +107,12 @@ impl DiffView {
         match result {
             Ok(loaded) => {
                 let place = self.place();
+                for comment in &mut self.comments {
+                    comment.anchor.follow(&loaded.diff);
+                }
+                if let Some((anchor, _)) = &mut self.editing {
+                    anchor.follow(&loaded.diff);
+                }
                 self.content = Content::Loaded(loaded);
                 self.restore(place);
             }
@@ -170,6 +185,56 @@ impl DiffView {
             .max((self.cursor + 1).saturating_sub(self.height));
     }
 
+    fn comment_at(&self, index: usize) -> Option<&Comment> {
+        if self.comments.is_empty() {
+            return None;
+        }
+        let anchor = Anchor::at(self.diff()?, index)?;
+        self.comments.iter().find(|c| c.anchor == anchor)
+    }
+
+    /// Write a comment on the line under the cursor, or change the one it has.
+    /// Returns whether the line can have one.
+    pub fn start_comment(&mut self) -> bool {
+        let Some(anchor) = self.diff().and_then(|d| Anchor::at(d, self.cursor)) else {
+            return false;
+        };
+        let mut input = TextInput::default();
+        if let Some(comment) = self.comment_at(self.cursor) {
+            input.set(comment.text.clone());
+        }
+        self.editing = Some((anchor, input));
+        true
+    }
+
+    /// The text of the comment being written.
+    pub fn comment_input(&mut self) -> Option<&mut TextInput> {
+        self.editing.as_mut().map(|(_, input)| input)
+    }
+
+    /// Stop writing. Saving an empty comment removes it.
+    pub fn finish_comment(&mut self, save: bool) {
+        let Some((anchor, input)) = self.editing.take().filter(|_| save) else { return };
+        let text = input.text.trim().to_string();
+        let existing = self.comments.iter().position(|c| c.anchor == anchor);
+        match (existing, text.is_empty()) {
+            (Some(i), true) => {
+                self.comments.remove(i);
+            }
+            (Some(i), false) => self.comments[i].text = text,
+            (None, true) => {}
+            (None, false) => self.comments.push(Comment { anchor, text }),
+        }
+    }
+
+    pub fn comments(&self) -> &[Comment] {
+        &self.comments
+    }
+
+    pub fn into_comments(self) -> Vec<Comment> {
+        self.comments
+    }
+
     fn title(&self) -> String {
         let mut title = format!(" {} — ", self.session_name);
         match (&self.content, self.scope) {
@@ -196,6 +261,11 @@ impl DiffView {
                 title.push_str(" (too large, cut off)");
             }
         }
+        match self.comments.len() {
+            0 => {}
+            1 => title.push_str(" — 1 comment"),
+            n => title.push_str(&format!(" — {n} comments")),
+        }
         title.push(' ');
         title
     }
@@ -216,6 +286,7 @@ impl DiffView {
             .border_style(Style::default().fg(Color::DarkGray));
         let inner = block.inner(area);
         Widget::render(block, area, buf);
+        self.render_comment(area, buf);
 
         let message = match &self.content {
             Content::Empty => Some("Loading changes…"),
@@ -235,9 +306,52 @@ impl DiffView {
         for (y, (i, line)) in (inner.y..inner.bottom()).zip(visible) {
             let row = Rect { y, height: 1, ..inner };
             render_line(diff, line, row, buf);
+            if row.width > 0 && self.comment_at(i).is_some() {
+                buf.set_string(row.x, y, "●", Style::default().fg(Color::Yellow));
+            }
             if i == self.cursor {
                 buf.set_style(row, Style::default().bg(Color::Indexed(238)));
             }
+        }
+    }
+}
+
+impl DiffView {
+    /// Show the comment being written, or the one on the current line, on the
+    /// bottom border.
+    fn render_comment(&self, area: Rect, buf: &mut Buffer) {
+        let width = area.width.saturating_sub(4) as usize;
+        if width < 12 || area.height == 0 {
+            return;
+        }
+        let (x, y) = (area.x + 2, area.bottom() - 1);
+        let label = Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD);
+        if let Some((_, input)) = &self.editing {
+            let (x, _) = buf.set_stringn(x, y, " Comment: ", width, label);
+            let room = (area.right() - 2 - x) as usize;
+            // Keep the cursor in sight, counting columns because some
+            // characters are two wide.
+            let (before, at, after) = input.parts();
+            let mut start = before.len();
+            let mut used = 1;
+            for (i, c) in before.char_indices().rev() {
+                used += c.width().unwrap_or(0);
+                if used >= room {
+                    break;
+                }
+                start = i;
+            }
+            let text = Style::default();
+            buf.set_style(Rect { x, y, width: room as u16, height: 1 }, text);
+            let blank = " ".repeat(room);
+            buf.set_stringn(x, y, blank, room, text);
+            let (x, _) = buf.set_stringn(x, y, &before[start..], room, text);
+            let cursor = at.unwrap_or(' ').to_string();
+            let room = (area.right() - 2 - x) as usize;
+            let (x, _) = buf.set_stringn(x, y, cursor, room, text.add_modifier(Modifier::REVERSED));
+            buf.set_stringn(x, y, after, (area.right() - 2 - x) as usize, text);
+        } else if let Some(comment) = self.comment_at(self.cursor) {
+            buf.set_stringn(x, y, format!(" {} ", comment.text), width, label);
         }
     }
 }
@@ -307,7 +421,7 @@ mod tests {
     }
 
     fn view(files: &[(&str, usize)], height: u16) -> DiffView {
-        let mut v = DiffView::new(SessionId("s1".into()), "demo".into());
+        let mut v = DiffView::new(SessionId("s1".into()), "demo".into(), Vec::new());
         v.set_height(height);
         let request = v.begin_load().unwrap();
         assert!(!v.finish_load(request, Ok(loaded(files))));
@@ -328,7 +442,7 @@ mod tests {
 
     #[test]
     fn draws_files_and_lines() {
-        let mut v = DiffView::new(SessionId("s1".into()), "demo".into());
+        let mut v = DiffView::new(SessionId("s1".into()), "demo".into(), Vec::new());
         let request = v.begin_load().unwrap();
         let text = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n\
                     @@ -1,3 +1,3 @@ fn main() {\n one\n-two\n+a line that is far too long to fit in here\n three\n\
@@ -339,7 +453,7 @@ mod tests {
 
     #[test]
     fn draws_messages_and_tiny_areas() {
-        let mut v = DiffView::new(SessionId("s1".into()), "demo".into());
+        let mut v = DiffView::new(SessionId("s1".into()), "demo".into(), Vec::new());
         assert!(draw(&mut v, 40, 5).contains("Loading changes"));
         let request = v.begin_load().unwrap();
         v.finish_load(request, Err("fatal: not a git repository".into()));
@@ -393,7 +507,7 @@ mod tests {
 
     #[test]
     fn changes_during_a_load_ask_for_another() {
-        let mut v = DiffView::new(SessionId("s1".into()), "demo".into());
+        let mut v = DiffView::new(SessionId("s1".into()), "demo".into(), Vec::new());
         let first = v.begin_load().unwrap();
         assert_eq!(v.begin_load(), None);
         assert!(v.finish_load(first, Ok(loaded(&[]))));
@@ -401,7 +515,7 @@ mod tests {
 
     #[test]
     fn result_for_the_other_scope_is_ignored() {
-        let mut v = DiffView::new(SessionId("s1".into()), "demo".into());
+        let mut v = DiffView::new(SessionId("s1".into()), "demo".into(), Vec::new());
         let old = v.begin_load().unwrap();
         v.toggle_scope();
         let new = v.begin_load().unwrap();
@@ -409,5 +523,45 @@ mod tests {
         assert!(v.diff().is_none());
         v.finish_load(new, Ok(loaded(&[("b", 1)])));
         assert_eq!(v.diff().unwrap().files[0].path, "b");
+    }
+
+    fn write(v: &mut DiffView, text: &str) {
+        assert!(v.start_comment());
+        let input = v.comment_input().unwrap();
+        input.clear();
+        text.chars().for_each(|c| input.insert(c));
+    }
+
+    #[test]
+    fn comments_are_written_changed_and_removed() {
+        let mut v = view(&[("a", 5)], 10);
+        v.move_cursor(Move::Lines(1));
+        assert!(!v.start_comment(), "a hunk heading cannot have a comment");
+        v.move_cursor(Move::Lines(2));
+        write(&mut v, "use a loop");
+        insta::assert_snapshot!(draw(&mut v, 60, 9));
+        v.finish_comment(true);
+        insta::assert_snapshot!(draw(&mut v, 60, 9));
+
+        write(&mut v, "forget it");
+        v.finish_comment(false);
+        assert_eq!(v.comments()[0].text, "use a loop");
+        write(&mut v, "use two loops");
+        v.finish_comment(true);
+        assert_eq!(v.comments().len(), 1);
+        assert_eq!(v.comments()[0].text, "use two loops");
+        write(&mut v, " ");
+        v.finish_comment(true);
+        assert!(v.comments().is_empty());
+    }
+
+    #[test]
+    fn long_and_wide_comments_keep_the_cursor_in_sight() {
+        let mut v = view(&[("a", 5)], 10);
+        write(&mut v, &("日本".repeat(30) + "END"));
+        assert!(draw(&mut v, 40, 6).contains("END"));
+        for width in 0..20 {
+            draw(&mut v, width, 4);
+        }
     }
 }

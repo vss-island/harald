@@ -41,9 +41,13 @@ struct Herald {
 
 impl Herald {
     fn start(home: &Path) -> Self {
+        Self::start_in(home, home)
+    }
+
+    fn start_in(home: &Path, dir: &Path) -> Self {
         let pair = native_pty_system().openpty(pty_size(120, 30)).unwrap();
         let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_herald"));
-        cmd.cwd(home);
+        cmd.cwd(dir);
         cmd.env("HOME", home);
         cmd.env("TERM", "xterm-256color");
         cmd.env("HERALD_BACKEND", "native");
@@ -225,6 +229,28 @@ fn sh(dir: &Path, script: &str) -> String {
 
 fn replace_claude(home: &Path, script: &str) {
     std::fs::write(home.join("bin/claude"), script).unwrap();
+}
+
+#[test]
+fn diff_comments_reach_the_prompt() {
+    let home = home();
+    // `\\x1b[?2004h` tells terminals that the program understands pastes.
+    replace_claude(home.path(), "#!/bin/sh\nprintf '\\033[?2004hready\\n'\nexec cat -v\n");
+    std::fs::create_dir(home.path().join("proj")).unwrap();
+    sh(&home.path().join("proj"), "git init -q .; echo hello > new.txt");
+    let mut herald = Herald::start_in(home.path(), &home.path().join("proj"));
+    herald.new_session("demo", "do it");
+    herald.wait_for("ready");
+    herald.send("\x07v");
+    herald.wait_for("new.txt");
+    herald.send("c");
+    herald.wait_for("Comment:");
+    herald.send("say goodbye\r");
+    herald.wait_for("1 comment");
+    herald.send("s");
+    herald.wait_for("TERMINAL");
+    herald.wait_for("say goodbye^[[201~");
+    herald.wait_for("Please address these review comments");
 }
 
 /// A program that names itself in a file and never ends by itself.

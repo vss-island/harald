@@ -150,6 +150,33 @@ pub async fn send_keys_literal(pane_id: &str, keys: &str) -> Result<()> {
 }
 
 /// Send a special key (Enter, Escape, etc.) to a pane.
+/// Paste text, telling the program that it is a paste if it asked for that.
+pub async fn paste(pane_id: &str, text: &str) -> Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let buffer = format!("herald-{}", uuid::Uuid::new_v4());
+    // Through standard input, because arguments have a size limit.
+    let mut load = tokio::process::Command::new("tmux")
+        .args(["load-buffer", "-b", &buffer, "-"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .context("failed to execute tmux")?;
+    let mut stdin = load.stdin.take().context("writing to tmux")?;
+    stdin.write_all(text.as_bytes()).await?;
+    drop(stdin);
+    if !load.wait().await?.success() {
+        anyhow::bail!("tmux could not store the text");
+    }
+    let output =
+        run_tmux(args(&["paste-buffer", "-p", "-d", "-b", &buffer, "-t", pane_id])).await?;
+    if !output.success {
+        let _ = run_tmux(args(&["delete-buffer", "-b", &buffer])).await;
+        anyhow::bail!("failed to paste into '{}': {}", pane_id, output.stderr);
+    }
+    Ok(())
+}
+
 pub async fn send_special_key(pane_id: &str, key: &str) -> Result<()> {
     let output = run_tmux(args(&["send-keys", "-t", pane_id, key])).await?;
     if !output.success {

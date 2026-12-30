@@ -107,6 +107,8 @@ pub struct DiffSection {
     pub last_line: Option<OneOrMany>,
     pub switch_scope: Option<OneOrMany>,
     pub refresh: Option<OneOrMany>,
+    pub comment: Option<OneOrMany>,
+    pub send_comments: Option<OneOrMany>,
 }
 
 /// Accepts either a single string or an array of strings in TOML.
@@ -177,6 +179,8 @@ pub struct DiffKeys {
     pub last_line: Vec<KeyEvent>,
     pub switch_scope: Vec<KeyEvent>,
     pub refresh: Vec<KeyEvent>,
+    pub comment: Vec<KeyEvent>,
+    pub send_comments: Vec<KeyEvent>,
 }
 
 // ── Defaults (match current hardcoded behavior) ─────────────────────
@@ -251,6 +255,8 @@ impl Default for DiffKeys {
             last_line: keys(&[KeyCode::Char('G'), KeyCode::End]),
             switch_scope: keys(&[KeyCode::Tab]),
             refresh: keys(&[KeyCode::Char('r')]),
+            comment: keys(&[KeyCode::Char('c')]),
+            send_comments: keys(&[KeyCode::Char('s')]),
         }
     }
 }
@@ -444,6 +450,8 @@ fn resolve_keybindings(keys: KeysSection) -> KeyBindings {
             last_line: resolve(df.last_line, defaults.diff.last_line),
             switch_scope: resolve(df.switch_scope, defaults.diff.switch_scope),
             refresh: resolve(df.refresh, defaults.diff.refresh),
+            comment: resolve(df.comment, defaults.diff.comment),
+            send_comments: resolve(df.send_comments, defaults.diff.send_comments),
         },
     }
 }
