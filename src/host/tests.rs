@@ -38,7 +38,7 @@ fn host(dir: &Path, script: &str) -> HostPaths {
     let (spec, paths) = spec(dir, "sh", &["-c", script]);
     let served = paths.clone();
     std::thread::spawn(move || server::serve(&spec, &served).unwrap());
-    wait_until("the socket", || paths.socket.exists());
+    wait_until("the socket", || UnixStream::connect(&paths.socket).is_ok());
     paths
 }
 
@@ -213,7 +213,7 @@ async fn missing_program_is_reported_on_the_screen() {
     let (spec, paths) = spec(dir.path(), "/nonexistent/claude", &[]);
     let served = paths.clone();
     std::thread::spawn(move || server::serve(&spec, &served).unwrap());
-    wait_until("the socket", || paths.socket.exists());
+    wait_until("the socket", || UnixStream::connect(&paths.socket).is_ok());
     let client = connect(&paths, (40, 10));
     wait_until("exit", || client.state() == LinkState::Exited(127));
     assert!(text(&client).contains("Could not start"));
