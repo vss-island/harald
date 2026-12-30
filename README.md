@@ -56,7 +56,7 @@ Once Herald is running:
 2. Enter a **nickname** (e.g. "fix-auth"), **working directory**, and **prompt**
 3. Press **Enter** — Herald launches Claude Code and starts monitoring
 4. When a session needs attention, it appears in the main area. Type your response directly.
-5. Press **Esc** to return to the sidebar and check on other sessions.
+5. Press **Ctrl+g** to return to the sidebar and check on other sessions.
 
 ## Keybindings
 
@@ -69,6 +69,7 @@ Once Herald is running:
 | `k` / `↑` | Select previous session |
 | `Enter` | Focus selected session in main area |
 | `Tab` | Switch to main area |
+| `v` | View the selected session's changes |
 | `d` | Dismiss attention alert for selected session |
 | `x` / `Delete` | Kill selected session |
 | `q` / `Ctrl+c` | Quit Herald (sessions keep running) |
@@ -77,8 +78,24 @@ Once Herald is running:
 
 | Key | Action |
 |-----|--------|
-| `Esc` | Return to sidebar |
+| `Ctrl+g` | Return to sidebar |
+| `PageUp` / `PageDown` | Scroll |
 | Any other key | Forwarded to the active Claude Code session |
+
+### Changes
+
+Press `v` in the sidebar to see what a session has changed, new files included. The view updates as the session works.
+
+| Key | Action |
+|-----|--------|
+| `j` / `k`, `PageDown` / `PageUp` | Move |
+| `n` / `p` | Next or previous file |
+| `g` / `G` | First or last line |
+| `Tab` | Switch between uncommitted changes and everything on the branch |
+| `r` | Refresh |
+| `Esc` / `q` / `v` | Close |
+
+The keys can be changed under `[keys.diff]` in `herald.toml`.
 
 ## Running without tmux
 

@@ -62,6 +62,8 @@ pub struct KeysSection {
     pub main_area: MainAreaSection,
     #[serde(default)]
     pub dialog: DialogSection,
+    #[serde(default)]
+    pub diff: DiffSection,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -74,6 +76,7 @@ pub struct SidebarSection {
     pub switch_to_main: Option<OneOrMany>,
     pub dismiss: Option<OneOrMany>,
     pub kill_session: Option<OneOrMany>,
+    pub view_diff: Option<OneOrMany>,
     pub force_quit: Option<OneOrMany>,
 }
 
@@ -89,6 +92,21 @@ pub struct DialogSection {
     pub close: Option<OneOrMany>,
     pub next_field: Option<OneOrMany>,
     pub submit: Option<OneOrMany>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct DiffSection {
+    pub close: Option<OneOrMany>,
+    pub move_down: Option<OneOrMany>,
+    pub move_up: Option<OneOrMany>,
+    pub page_down: Option<OneOrMany>,
+    pub page_up: Option<OneOrMany>,
+    pub next_file: Option<OneOrMany>,
+    pub previous_file: Option<OneOrMany>,
+    pub first_line: Option<OneOrMany>,
+    pub last_line: Option<OneOrMany>,
+    pub switch_scope: Option<OneOrMany>,
+    pub refresh: Option<OneOrMany>,
 }
 
 /// Accepts either a single string or an array of strings in TOML.
@@ -115,6 +133,7 @@ pub struct KeyBindings {
     pub sidebar: SidebarKeys,
     pub main_area: MainAreaKeys,
     pub dialog: DialogKeys,
+    pub diff: DiffKeys,
 }
 
 #[derive(Debug, Clone)]
@@ -127,6 +146,7 @@ pub struct SidebarKeys {
     pub switch_to_main: Vec<KeyEvent>,
     pub dismiss: Vec<KeyEvent>,
     pub kill_session: Vec<KeyEvent>,
+    pub view_diff: Vec<KeyEvent>,
     pub force_quit: Vec<KeyEvent>,
 }
 
@@ -142,6 +162,21 @@ pub struct DialogKeys {
     pub close: Vec<KeyEvent>,
     pub next_field: Vec<KeyEvent>,
     pub submit: Vec<KeyEvent>,
+}
+
+#[derive(Debug, Clone)]
+pub struct DiffKeys {
+    pub close: Vec<KeyEvent>,
+    pub move_down: Vec<KeyEvent>,
+    pub move_up: Vec<KeyEvent>,
+    pub page_down: Vec<KeyEvent>,
+    pub page_up: Vec<KeyEvent>,
+    pub next_file: Vec<KeyEvent>,
+    pub previous_file: Vec<KeyEvent>,
+    pub first_line: Vec<KeyEvent>,
+    pub last_line: Vec<KeyEvent>,
+    pub switch_scope: Vec<KeyEvent>,
+    pub refresh: Vec<KeyEvent>,
 }
 
 // ── Defaults (match current hardcoded behavior) ─────────────────────
@@ -166,6 +201,7 @@ impl Default for SidebarKeys {
                 KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
                 KeyEvent::new(KeyCode::Delete, KeyModifiers::NONE),
             ],
+            view_diff: vec![KeyEvent::from(KeyCode::Char('v'))],
             force_quit: vec![KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)],
         }
     }
@@ -196,6 +232,25 @@ impl Default for DialogKeys {
             close: vec![KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)],
             next_field: vec![KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)],
             submit: vec![KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)],
+        }
+    }
+}
+
+impl Default for DiffKeys {
+    fn default() -> Self {
+        let keys = |codes: &[KeyCode]| codes.iter().map(|&c| KeyEvent::from(c)).collect();
+        Self {
+            close: keys(&[KeyCode::Esc, KeyCode::Char('q'), KeyCode::Char('v')]),
+            move_down: keys(&[KeyCode::Char('j'), KeyCode::Down]),
+            move_up: keys(&[KeyCode::Char('k'), KeyCode::Up]),
+            page_down: keys(&[KeyCode::PageDown, KeyCode::Char(' ')]),
+            page_up: keys(&[KeyCode::PageUp]),
+            next_file: keys(&[KeyCode::Char('n')]),
+            previous_file: keys(&[KeyCode::Char('p')]),
+            first_line: keys(&[KeyCode::Char('g'), KeyCode::Home]),
+            last_line: keys(&[KeyCode::Char('G'), KeyCode::End]),
+            switch_scope: keys(&[KeyCode::Tab]),
+            refresh: keys(&[KeyCode::Char('r')]),
         }
     }
 }
@@ -349,6 +404,7 @@ fn resolve_keybindings(keys: KeysSection) -> KeyBindings {
     let sb = keys.sidebar;
     let ma = keys.main_area;
     let dl = keys.dialog;
+    let df = keys.diff;
 
     KeyBindings {
         sidebar: SidebarKeys {
@@ -360,6 +416,7 @@ fn resolve_keybindings(keys: KeysSection) -> KeyBindings {
             switch_to_main: resolve(sb.switch_to_main, defaults.sidebar.switch_to_main),
             dismiss: resolve(sb.dismiss, defaults.sidebar.dismiss),
             kill_session: resolve(sb.kill_session, defaults.sidebar.kill_session),
+            view_diff: resolve(sb.view_diff, defaults.sidebar.view_diff),
             force_quit: resolve(sb.force_quit, defaults.sidebar.force_quit),
         },
         main_area: MainAreaKeys {
@@ -374,6 +431,19 @@ fn resolve_keybindings(keys: KeysSection) -> KeyBindings {
             close: resolve(dl.close, defaults.dialog.close),
             next_field: resolve(dl.next_field, defaults.dialog.next_field),
             submit: resolve(dl.submit, defaults.dialog.submit),
+        },
+        diff: DiffKeys {
+            close: resolve(df.close, defaults.diff.close),
+            move_down: resolve(df.move_down, defaults.diff.move_down),
+            move_up: resolve(df.move_up, defaults.diff.move_up),
+            page_down: resolve(df.page_down, defaults.diff.page_down),
+            page_up: resolve(df.page_up, defaults.diff.page_up),
+            next_file: resolve(df.next_file, defaults.diff.next_file),
+            previous_file: resolve(df.previous_file, defaults.diff.previous_file),
+            first_line: resolve(df.first_line, defaults.diff.first_line),
+            last_line: resolve(df.last_line, defaults.diff.last_line),
+            switch_scope: resolve(df.switch_scope, defaults.diff.switch_scope),
+            refresh: resolve(df.refresh, defaults.diff.refresh),
         },
     }
 }

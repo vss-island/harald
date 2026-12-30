@@ -48,6 +48,7 @@ Herald is a TUI session orchestrator that manages multiple concurrent Claude Cod
 | `src/host/screen.rs` | Terminal emulation (`alacritty_terminal`), drawing, and snapshots for reconnecting clients |
 | `src/host/protocol.rs` | Host/client framing. Hosts outlive upgrades, so keep it compatible |
 | `src/input/term_keys.rs` | Key, paste and mouse wheel encoding for hosted sessions |
+| `src/diff/` | Diff view: `load.rs` runs git, `parse.rs` parses its output, `view.rs` holds state and draws |
 | `scripts/herald-hook.py` | Primary hook script (Python); `herald-hook.sh` is the bash fallback |
 
 ### Session Backends
@@ -71,11 +72,12 @@ Any → Error (on unrecoverable failure)
 
 ### Focus & Input Routing
 
-`App` uses a `Focus` enum (`Sidebar | MainArea | Dialog`) to route all keyboard input:
+`App` uses a `Focus` enum (`Sidebar | MainArea | Dialog | Diff`) to route all keyboard input:
 
-- **Sidebar** — session navigation (j/k/Enter), new session (n), kill (x), dismiss (d), quit (q)
+- **Sidebar** — session navigation (j/k/Enter), new session (n), kill (x), dismiss (d), view changes (v), quit (q)
 - **MainArea** — all keys forwarded to tmux pane except `Ctrl+G` (return to sidebar)
 - **Dialog** — text field editing with Tab for field cycling and path completion
+- **Diff** — read-only view of a session's changes, drawn over the main area
 
 ### Runtime Directory
 
