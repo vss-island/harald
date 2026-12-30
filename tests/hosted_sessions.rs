@@ -535,7 +535,7 @@ fn typing_to_a_session_that_does_not_start_is_harmless() {
     // Longer than it takes to kill a session.
     std::thread::sleep(Duration::from_millis(500));
     herald.wait_for("Sessions (1)");
-    assert_eq!(sh(home.path(), "find d -name work.txt").lines().count(), 1);
+    assert_eq!(sh(home.path(), "find . -name work.txt").lines().count(), 1);
 }
 
 #[test]
