@@ -532,12 +532,12 @@ impl App {
         if self.has_ended(id) {
             anyhow::bail!("session has ended");
         }
-        match &session.status {
-            // The text could answer the question.
-            SessionStatus::NeedsAttention { reason: AttentionReason::PermissionPrompt { .. }, .. } => {
-                anyhow::bail!("waiting for permission")
-            }
-            _ => {}
+        // The text could answer the question.
+        if let SessionStatus::NeedsAttention {
+            reason: AttentionReason::PermissionPrompt { .. }, ..
+        } = &session.status
+        {
+            anyhow::bail!("waiting for permission");
         }
         if let Some(client) = self.session_manager.hosted(id) {
             let mut screen = client.screen();
