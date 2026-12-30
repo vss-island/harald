@@ -122,6 +122,11 @@ impl Screen {
         self.has(TermMode::MOUSE_MODE) && self.has(TermMode::SGR_MOUSE)
     }
 
+    /// The program wants to know when the mouse moves with a button held.
+    pub fn wants_drag(&self) -> bool {
+        self.has(TermMode::MOUSE_DRAG) || self.has(TermMode::MOUSE_MOTION)
+    }
+
     /// Scroll by `lines`; positive goes back in history.
     pub fn scroll(&mut self, lines: i32) {
         self.term.scroll_display(Scroll::Delta(lines));

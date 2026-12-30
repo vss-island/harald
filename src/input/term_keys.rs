@@ -1,7 +1,7 @@
-//! Encodes keys, pastes and mouse wheel events as the bytes a terminal
+//! Encodes keys, pastes and mouse events as the bytes a terminal
 //! program expects.
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
 
 /// Bytes for a key, or `None` if it has no terminal encoding.
 pub fn encode_key(key: KeyEvent, app_cursor: bool) -> Option<Vec<u8>> {
@@ -88,6 +88,17 @@ pub fn encode_paste(text: &str, bracketed: bool) -> Vec<u8> {
     format!("\x1b[200~{}\x1b[201~", text.replace('\x1b', "")).into_bytes()
 }
 
+/// SGR report for the left button at a zero-based position in the pane.
+pub fn encode_click(kind: MouseEventKind, col: u16, row: u16) -> Option<Vec<u8>> {
+    let (button, end) = match kind {
+        MouseEventKind::Down(MouseButton::Left) => (0, 'M'),
+        MouseEventKind::Drag(MouseButton::Left) => (32, 'M'),
+        MouseEventKind::Up(MouseButton::Left) => (0, 'm'),
+        _ => return None,
+    };
+    Some(format!("\x1b[<{button};{};{}{end}", col + 1, row + 1).into_bytes())
+}
+
 /// SGR report for one wheel step at a zero-based position in the pane.
 pub fn encode_wheel(up: bool, col: u16, row: u16) -> Vec<u8> {
     let button = if up { 64 } else { 65 };
@@ -142,5 +153,11 @@ mod tests {
     fn wheel_reports_are_one_based() {
         assert_eq!(encode_wheel(true, 0, 4), b"\x1b[<64;1;5M");
         assert_eq!(encode_wheel(false, 9, 0), b"\x1b[<65;10;1M");
+        let click = |kind| encode_click(kind, 0, 4).map(|b| String::from_utf8(b).unwrap());
+        let left = MouseButton::Left;
+        assert_eq!(click(MouseEventKind::Down(left)).unwrap(), "\x1b[<0;1;5M");
+        assert_eq!(click(MouseEventKind::Drag(left)).unwrap(), "\x1b[<32;1;5M");
+        assert_eq!(click(MouseEventKind::Up(left)).unwrap(), "\x1b[<0;1;5m");
+        assert_eq!(click(MouseEventKind::Down(MouseButton::Right)), None);
     }
 }

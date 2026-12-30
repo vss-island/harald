@@ -75,6 +75,7 @@ pub struct Session {
     pub id: SessionId,
     pub nickname: String,
     pub tmux_pane_id: PaneId,
+    /// The user's first message. Empty if it is not known.
     pub prompt: String,
     pub working_dir: PathBuf,
     pub provider_id: String,
@@ -85,6 +86,8 @@ pub struct Session {
     /// parent chain (which no longer points at the source repo under the
     /// central `<data>/herald/worktrees/` layout).
     pub repo_path: Option<PathBuf>,
+    /// The name is a placeholder until the user's first message.
+    pub unnamed: bool,
     pub status: SessionStatus,
     pub created_at: Instant,
 }
@@ -106,6 +109,7 @@ impl Session {
             provider_id,
             worktree_path: None,
             repo_path: None,
+            unnamed: false,
             status: SessionStatus::Starting,
             created_at: Instant::now(),
         }

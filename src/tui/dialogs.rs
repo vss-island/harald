@@ -1,10 +1,15 @@
-use std::path::PathBuf;
+//! Text fields, and the dialog that starts a session somewhere else.
+
+use std::path::{Path, PathBuf};
 
 use ratatui::buffer::Buffer;
-use ratatui::layout::Rect;
+use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::widgets::{Block, Borders, Widget};
-use unicode_width::UnicodeWidthChar;
+use ratatui::text::Line;
+use ratatui::widgets::{Block, Borders, Clear, Widget};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+use crate::projects::{folder_name, folders_starting_with, resolve_dir, short_path};
 
 /// A text input field with cursor position.
 #[derive(Debug, Default, Clone)]
@@ -112,23 +117,36 @@ impl TextInput {
     }
 }
 
-/// Input state for the new-session dialog.
-#[derive(Debug, Default)]
-pub struct NewSessionDialog {
-    pub nickname: TextInput,
-    pub prompt: TextInput,
-    pub working_dir: TextInput,
-    pub provider_index: usize,
-    pub provider_names: Vec<String>,
-    pub use_worktree: bool,
-    pub worktree_available: bool,
-    pub active_field: DialogField,
-    pub visible: bool,
-    /// Formatted key labels for the footer (e.g., "Enter", "Tab", "Esc").
-    pub key_labels: DialogKeyLabels,
+/// Folders shown at once.
+const CHOICE_ROWS: u16 = 6;
+const LABEL_WIDTH: u16 = 10;
+const HERE: &str = "This folder";
+const WORKTREE: &str = "New worktree";
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum DialogField {
+    #[default]
+    Project,
+    Place,
+    Provider,
+    Name,
 }
 
-/// Pre-formatted key names for dialog footer help text.
+/// Something in the dialog that can be clicked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DialogTarget {
+    Query,
+    /// A folder in the list.
+    Choice(usize),
+    Here,
+    Worktree,
+    Provider(usize),
+    Name,
+    Start,
+    Cancel,
+}
+
+/// Pre-formatted key names for the dialog's help text.
 #[derive(Debug, Clone)]
 pub struct DialogKeyLabels {
     pub submit: String,
@@ -146,381 +164,382 @@ impl Default for DialogKeyLabels {
     }
 }
 
-#[derive(Debug, Default, PartialEq)]
-pub enum DialogField {
-    #[default]
-    Nickname,
-    Provider,
-    WorkingDir,
-    Worktree,
-    Prompt,
+/// Input state for the dialog that starts a session in another project, or
+/// with other options than the last one there.
+#[derive(Debug, Default)]
+pub struct NewSessionDialog {
+    /// What the user types to find a project.
+    pub query: TextInput,
+    /// Folders to offer, the most recently used first.
+    known: Vec<PathBuf>,
+    /// The folders that match the query.
+    choices: Vec<PathBuf>,
+    selected: usize,
+    /// Empty to name the session after its first message.
+    pub name: TextInput,
+    pub provider_index: usize,
+    pub provider_names: Vec<String>,
+    pub use_worktree: bool,
+    pub worktree_available: bool,
+    pub active_field: DialogField,
+    pub visible: bool,
+    /// The session is being started.
+    pub starting: bool,
+    pub key_labels: DialogKeyLabels,
 }
 
 impl NewSessionDialog {
-    pub fn reset(&mut self) {
-        self.nickname.clear();
-        self.prompt.clear();
-        self.working_dir.clear();
-        self.provider_index = 0;
-        self.use_worktree = false;
-        self.active_field = DialogField::Nickname;
-        self.visible = false;
+    /// Show the dialog with `project` highlighted.
+    pub fn open(&mut self, known: Vec<PathBuf>, project: &Path) {
+        let key_labels = std::mem::take(&mut self.key_labels);
+        *self = Self { known, visible: true, key_labels, ..Self::default() };
+        self.update_choices();
+        self.selected = self.choices.iter().position(|p| p == project).unwrap_or(0);
+    }
+
+    fn step_field(&mut self, step: isize) {
+        let mut fields = vec![DialogField::Project];
+        if self.worktree_available {
+            fields.push(DialogField::Place);
+        }
+        if self.provider_names.len() > 1 {
+            fields.push(DialogField::Provider);
+        }
+        fields.push(DialogField::Name);
+        let current = fields.iter().position(|&f| f == self.active_field).unwrap_or(0);
+        let next = (current as isize + step).rem_euclid(fields.len() as isize);
+        self.active_field = fields[next as usize];
     }
 
     pub fn next_field(&mut self) {
-        self.active_field = match self.active_field {
-            DialogField::Nickname => DialogField::Provider,
-            DialogField::Provider => DialogField::WorkingDir,
-            DialogField::WorkingDir => {
-                if self.worktree_available {
-                    DialogField::Worktree
-                } else {
-                    DialogField::Prompt
-                }
-            }
-            DialogField::Worktree => DialogField::Prompt,
-            DialogField::Prompt => DialogField::Nickname,
-        };
+        self.step_field(1);
     }
 
-    /// Returns the active text input, or None for non-text fields (Provider, Worktree).
+    pub fn previous_field(&mut self) {
+        self.step_field(-1);
+    }
+
+    /// The text field that has the focus, if it is one.
     pub fn active_input(&mut self) -> Option<&mut TextInput> {
         match self.active_field {
-            DialogField::Nickname => Some(&mut self.nickname),
-            DialogField::WorkingDir => Some(&mut self.working_dir),
-            DialogField::Prompt => Some(&mut self.prompt),
-            DialogField::Provider | DialogField::Worktree => None,
+            DialogField::Project => Some(&mut self.query),
+            DialogField::Name => Some(&mut self.name),
+            DialogField::Provider | DialogField::Place => None,
         }
     }
 
-    pub fn is_valid(&self) -> bool {
-        !self.nickname.text.trim().is_empty() && !self.prompt.text.trim().is_empty()
+    pub fn step_provider(&mut self, step: isize) {
+        let count = self.provider_names.len().max(1) as isize;
+        self.provider_index = (self.provider_index as isize + step).rem_euclid(count) as usize;
     }
 
-    /// Cycle provider selection forward.
-    pub fn next_provider(&mut self) {
-        if !self.provider_names.is_empty() {
-            self.provider_index = (self.provider_index + 1) % self.provider_names.len();
-        }
+    pub fn set_worktree(&mut self, on: bool) {
+        self.use_worktree = on && self.worktree_available;
     }
 
-    /// Cycle provider selection backward.
-    pub fn prev_provider(&mut self) {
-        if !self.provider_names.is_empty() {
-            self.provider_index = if self.provider_index == 0 {
-                self.provider_names.len() - 1
-            } else {
-                self.provider_index - 1
-            };
-        }
-    }
-
-    /// Toggle worktree checkbox.
-    pub fn toggle_worktree(&mut self) {
-        if self.worktree_available {
-            self.use_worktree = !self.use_worktree;
-        }
-    }
-
-    /// The currently selected provider name.
-    pub fn selected_provider_name(&self) -> &str {
-        self.provider_names
-            .get(self.provider_index)
-            .map(|s| s.as_str())
-            .unwrap_or("(none)")
-    }
-
-    /// Tab-complete directory paths (like a terminal).
-    pub fn complete_directory_path(&mut self) {
-        let input_text = self.working_dir.text.clone();
-        let path = PathBuf::from(&input_text);
-
-        let (search_dir, prefix) = if input_text.ends_with('/') || input_text.ends_with(std::path::MAIN_SEPARATOR) {
-            (path.clone(), String::new())
-        } else {
-            let parent = path.parent().unwrap_or_else(|| std::path::Path::new("/"));
-            let file_name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
-            (parent.to_path_buf(), file_name)
-        };
-
-        let Ok(entries) = std::fs::read_dir(&search_dir) else {
+    /// Find the folders that match what the user typed.
+    pub fn update_choices(&mut self) {
+        let query = self.query.text.trim();
+        self.selected = 0;
+        let typed = resolve_dir(query).ok();
+        if query.contains('/') || query == "~" {
+            self.choices = typed.into_iter().chain(folders_starting_with(query)).collect();
             return;
-        };
-
-        let mut matches: Vec<PathBuf> = entries
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_type().is_ok_and(|ft| ft.is_dir()))
-            .filter(|e| {
-                let name = e.file_name().to_string_lossy().to_string();
-                if name.starts_with('.') && !prefix.starts_with('.') {
-                    return false;
-                }
-                name.starts_with(&prefix)
-            })
-            .map(|e| e.path())
-            .collect();
-
-        matches.sort();
-
-        if matches.len() == 1 {
-            let completed = format!("{}/", matches[0].display());
-            self.working_dir.set(completed);
-        } else if matches.len() > 1 {
-            let names: Vec<String> = matches.iter().map(|p| p.display().to_string()).collect();
-            if let Some(common) = longest_common_prefix(&names) {
-                self.working_dir.set(common);
-            }
         }
+        let wanted = query.to_lowercase();
+        self.choices = self
+            .known
+            .iter()
+            .filter(|p| short_path(p).to_lowercase().contains(&wanted))
+            .cloned()
+            .collect();
+        self.choices.extend(typed.filter(|t| !self.known.contains(t)));
+    }
+
+    pub fn move_choice(&mut self, down: bool) {
+        self.select(if down { self.selected + 1 } else { self.selected.saturating_sub(1) });
+    }
+
+    pub fn select(&mut self, index: usize) {
+        self.selected = index.min(self.choices.len().saturating_sub(1));
+    }
+
+    /// The highlighted folder.
+    pub fn project(&self) -> Option<&PathBuf> {
+        self.choices.get(self.selected)
+    }
+
+    /// Complete a path like a shell does. Returns whether that changed it.
+    pub fn complete_path(&mut self) -> bool {
+        let query = self.query.text.trim().to_string();
+        let Some((dir, _)) = query.rsplit_once('/') else { return false };
+        let names: Vec<String> =
+            folders_starting_with(&query).iter().map(|p| folder_name(p)).collect();
+        let Some(mut common) = common_prefix(&names) else { return false };
+        if names.len() == 1 {
+            common.push('/');
+        }
+        let completed = format!("{dir}/{common}");
+        if completed == query {
+            return false;
+        }
+        self.query.set(completed);
+        self.update_choices();
+        true
+    }
+
+    /// What is at a position on the screen.
+    pub fn target_at(&self, area: Rect, at: Position) -> Option<DialogTarget> {
+        let layout = self.layout(area);
+        if layout.choices.contains(at) {
+            let index = layout.first_choice + (at.y - layout.choices.y) as usize;
+            return (index < self.choices.len()).then_some(DialogTarget::Choice(index));
+        }
+        let providers =
+            layout.providers.iter().enumerate().map(|(i, &r)| (r, DialogTarget::Provider(i)));
+        [
+            (layout.query, DialogTarget::Query),
+            (layout.here, DialogTarget::Here),
+            (layout.worktree, DialogTarget::Worktree),
+            (layout.name, DialogTarget::Name),
+            (layout.start, DialogTarget::Start),
+            (layout.cancel, DialogTarget::Cancel),
+        ]
+        .into_iter()
+        .chain(providers)
+        .find(|(rect, _)| rect.contains(at))
+        .map(|(_, target)| target)
+    }
+
+    fn start_label(&self) -> String {
+        format!(" Start ({}) ", self.key_labels.submit)
+    }
+
+    fn cancel_label(&self) -> String {
+        format!(" Cancel ({}) ", self.key_labels.close)
+    }
+
+    /// Where everything goes. Drawing and clicking both use this.
+    fn layout(&self, area: Rect) -> DialogLayout {
+        let agents = (self.provider_names.len() > 1) as u16;
+        // Border, project, blank, place, name, blank and buttons.
+        let fixed = 2 + 1 + 1 + 1 + 1 + 1 + 1 + agents;
+        let width = area.width.saturating_sub(4).min(76);
+        let height = (fixed + CHOICE_ROWS).min(area.height);
+        let list = height.saturating_sub(fixed).max(1);
+        let outer = Rect {
+            x: area.x + (area.width - width) / 2,
+            y: area.y + (area.height - height) / 2,
+            width,
+            height,
+        };
+        let inner = Block::default().borders(Borders::ALL).inner(outer);
+
+        let mut y = inner.y;
+        let mut rows = |height: u16| {
+            let width = inner.width.saturating_sub(2);
+            let rect = Rect { x: inner.x + 1, y, width, height }.intersection(inner);
+            y += height;
+            rect
+        };
+        // Behind the row's label.
+        let value = |row: Rect| {
+            let width = row.width.saturating_sub(LABEL_WIDTH);
+            Rect { x: row.x + LABEL_WIDTH, width, ..row }.intersection(row)
+        };
+        // Next to each other, so many columns apart.
+        let spread = |row: Rect, gap: u16, widths: &[usize]| {
+            let mut x = row.x;
+            let mut place = |&width: &usize| {
+                let rect = Rect { x, width: width as u16, ..row }.intersection(row);
+                x += width as u16 + gap;
+                rect
+            };
+            widths.iter().map(&mut place).collect::<Vec<_>>()
+        };
+        let query = value(rows(1));
+        let choices = value(rows(list));
+        rows(1);
+        let place = value(rows(1));
+        let agent = value(rows(agents));
+        let name = value(rows(1));
+        rows(1);
+        let buttons = rows(1);
+
+        // Four more for the marker.
+        let places = spread(place, 3, &[HERE.width() + 4, WORKTREE.width() + 4]);
+        let names: Vec<_> = self.provider_names.iter().map(|n| n.width() + 4).collect();
+        let buttons =
+            spread(buttons, 2, &[self.start_label().width(), self.cancel_label().width()]);
+        DialogLayout {
+            outer,
+            query,
+            choices,
+            first_choice: (self.selected + 1).saturating_sub(list as usize),
+            place,
+            here: places[0],
+            worktree: places[1],
+            providers: if agents > 0 { spread(agent, 3, &names) } else { Vec::new() },
+            name,
+            start: buttons[0],
+            cancel: buttons[1],
+        }
+    }
+
+    fn hint(&self) -> String {
+        let next = &self.key_labels.next_field;
+        match self.active_field {
+            DialogField::Project => format!(" Up/Down:choose  {next}:options "),
+            DialogField::Place | DialogField::Provider => {
+                format!(" Left/Right:change  {next}:next ")
+            }
+            DialogField::Name => format!(" {next}:next "),
+        }
+    }
+}
+
+struct DialogLayout {
+    outer: Rect,
+    query: Rect,
+    choices: Rect,
+    first_choice: usize,
+    place: Rect,
+    here: Rect,
+    worktree: Rect,
+    /// Empty if there is only one.
+    providers: Vec<Rect>,
+    name: Rect,
+    start: Rect,
+    cancel: Rect,
+}
+
+/// Write one line of text into a rectangle.
+fn put(text: &str, rect: Rect, style: Style, buf: &mut Buffer) {
+    if !rect.is_empty() {
+        buf.set_stringn(rect.x, rect.y, printable(text), rect.width as usize, style);
     }
 }
 
 impl Widget for &NewSessionDialog {
     fn render(self, area: Rect, buf: &mut Buffer) {
-        // Center the dialog
-        let dialog_width = 60u16.min(area.width.saturating_sub(4));
-        let dialog_height = 15u16;
-        let x = area.x + (area.width.saturating_sub(dialog_width)) / 2;
-        let y = area.y + (area.height.saturating_sub(dialog_height)) / 2;
-        let dialog_area = Rect::new(x, y, dialog_width, dialog_height);
+        let layout = self.layout(area);
+        let plain = Style::default();
+        let dim = Style::default().fg(Color::DarkGray);
+        let bold = Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD);
 
-        // Clear the area behind the dialog
-        for row in dialog_area.y..dialog_area.y + dialog_area.height {
-            for col in dialog_area.x..dialog_area.x + dialog_area.width {
-                if let Some(cell) = buf.cell_mut((col, row)) {
-                    cell.set_char(' ');
-                    cell.set_style(Style::default());
-                }
-            }
-        }
-
-        // Draw border
-        let block = Block::default()
+        Widget::render(Clear, layout.outer, buf);
+        Block::default()
             .title(" New Session ")
+            .title_bottom(Line::styled(self.hint(), dim))
             .borders(Borders::ALL)
-            .border_style(Style::default().fg(Color::Cyan));
-        let inner = block.inner(dialog_area);
-        Widget::render(block, dialog_area, buf);
+            .border_style(Style::default().fg(Color::Cyan))
+            .render(layout.outer, buf);
 
-        let mut row = inner.y;
-
-        // --- Nickname field ---
-        render_text_field(buf, &inner, &mut row, "Nickname", &self.nickname,
-            self.active_field == DialogField::Nickname);
-
-        // --- Provider field ---
-        render_selector_field(buf, &inner, &mut row, "Provider", self.selected_provider_name(),
-            self.active_field == DialogField::Provider);
-
-        // --- Directory field ---
-        render_text_field(buf, &inner, &mut row, "Directory", &self.working_dir,
-            self.active_field == DialogField::WorkingDir);
-
-        // --- Worktree field ---
-        render_checkbox_field(buf, &inner, &mut row, "Worktree", "isolate in git worktree",
-            self.use_worktree, self.worktree_available,
-            self.active_field == DialogField::Worktree);
-
-        // --- Prompt field ---
-        render_text_field(buf, &inner, &mut row, "Prompt", &self.prompt,
-            self.active_field == DialogField::Prompt);
-
-        // Footer — context-sensitive help
-        let footer_y = dialog_area.y + dialog_area.height - 1;
-        if footer_y > dialog_area.y {
-            let kl = &self.key_labels;
-            let help = match self.active_field {
-                DialogField::Nickname => format!(" {}:next  {}:next field  {}:cancel", kl.submit, kl.next_field, kl.close),
-                DialogField::Provider => format!(" Left/Right:change  {}:next field  {}:cancel", kl.next_field, kl.close),
-                DialogField::WorkingDir => format!(" {}:next  {}:complete path  {}:cancel", kl.submit, kl.next_field, kl.close),
-                DialogField::Worktree => format!(" Space:toggle  {}:next field  {}:cancel", kl.next_field, kl.close),
-                DialogField::Prompt => format!(" {}:launch  {}:next field  {}:cancel", kl.submit, kl.next_field, kl.close),
-            };
-            buf.set_string(
-                inner.x,
-                footer_y - 1,
-                help,
-                Style::default().fg(Color::DarkGray),
-            );
-        }
-    }
-}
-
-/// Render a text input field with label and cursor.
-fn render_text_field(
-    buf: &mut Buffer,
-    inner: &Rect,
-    row: &mut u16,
-    label: &str,
-    input: &TextInput,
-    active: bool,
-) {
-    if *row >= inner.y + inner.height {
-        return;
-    }
-
-    let label_style = if active {
-        Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().fg(Color::DarkGray)
-    };
-    buf.set_string(inner.x, *row, format!(" {}:", label), label_style);
-
-    let input_y = *row + 1;
-    if input_y < inner.y + inner.height {
-        let input_x = inner.x + 1;
-        let val_style = if active {
-            Style::default().fg(Color::White)
-        } else {
-            Style::default().fg(Color::Gray)
+        let label = |text: &str, field: DialogField, value: Rect, buf: &mut Buffer| {
+            let style = if self.active_field == field { bold } else { dim };
+            if !value.is_empty() {
+                let x = value.x - LABEL_WIDTH;
+                put(text, Rect { x, width: LABEL_WIDTH, ..value }, style, buf);
+            }
         };
-        let cursor_style = Style::default().fg(Color::Black).bg(Color::White);
-        let field_width = (inner.x + inner.width).saturating_sub(input_x + 1) as usize;
-
-        if field_width == 0 {
-            *row += 2;
-            return;
-        }
-
-        if active {
-            let (before, at, after) = input.parts();
-            let before_chars: Vec<char> = before.chars().collect();
-            let cursor_pos = before_chars.len();
-
-            let scroll = if cursor_pos >= field_width {
-                cursor_pos - field_width + 1
+        // An empty field says what it is for, behind the cursor.
+        let text_field = |input: &TextInput, field, empty: &str, rect: Rect, buf: &mut Buffer| {
+            if self.active_field == field {
+                input.render(rect, buf);
             } else {
-                0
+                put(&input.text, rect, plain, buf);
+            }
+            if input.text.is_empty() {
+                let cursor = if self.active_field == field { 2 } else { 0 };
+                let rest = Rect { x: rect.x + cursor, ..rect }.intersection(rect);
+                put(empty, rest, dim, buf);
+            }
+        };
+        let option = |text: &str, chosen: bool, rect: Rect, field: DialogField, buf: &mut Buffer| {
+            let style = match (chosen, self.active_field == field) {
+                (true, true) => bold,
+                (true, false) => plain,
+                (false, _) => dim,
             };
+            put(&format!("({}) {text}", if chosen { '•' } else { ' ' }), rect, style, buf);
+        };
 
-            let visible_before: String = before_chars[scroll..cursor_pos].iter().collect();
-            let visible_before_width = visible_before.chars().count();
+        label("Project", DialogField::Project, layout.query, buf);
+        let empty = "Type to search, or a path like ~/code";
+        text_field(&self.query, DialogField::Project, empty, layout.query, buf);
+        self.render_choices(&layout, buf);
 
-            buf.set_string(input_x, input_y, format!(" {}", visible_before), val_style);
-            let cursor_x = input_x + 1 + visible_before_width as u16;
-            let cursor_ch = at.unwrap_or(' ');
-            buf.set_string(cursor_x, input_y, cursor_ch.to_string(), cursor_style);
+        label("Run in", DialogField::Place, layout.place, buf);
+        option(HERE, !self.use_worktree, layout.here, DialogField::Place, buf);
+        if self.worktree_available {
+            option(WORKTREE, self.use_worktree, layout.worktree, DialogField::Place, buf);
+        } else if !layout.worktree.is_empty() {
+            let width = layout.place.right() - layout.worktree.x;
+            let rest = Rect { width, ..layout.worktree };
+            put("(worktrees need a git commit)", rest, dim, buf);
+        }
 
-            if at.is_some() {
-                let after_x = cursor_x + 1;
-                let remaining = field_width.saturating_sub(visible_before_width + 1);
-                let visible_after: String = after.chars().take(remaining).collect();
-                buf.set_string(after_x, input_y, &visible_after, val_style);
-            }
+        if let Some(first) = layout.providers.first() {
+            label("Agent", DialogField::Provider, *first, buf);
+        }
+        for (i, (name, &rect)) in self.provider_names.iter().zip(&layout.providers).enumerate() {
+            option(name, i == self.provider_index, rect, DialogField::Provider, buf);
+        }
+
+        label("Name", DialogField::Name, layout.name, buf);
+        let empty = "Taken from your first message";
+        text_field(&self.name, DialogField::Name, empty, layout.name, buf);
+
+        if self.starting {
+            put("Starting…", layout.start, bold, buf);
         } else {
-            let visible: String = input.text.chars().take(field_width).collect();
-            buf.set_string(input_x, input_y, format!(" {}", visible), val_style);
+            let button = Style::default().fg(Color::Black);
+            put(&self.start_label(), layout.start, button.bg(Color::Cyan), buf);
+            put(&self.cancel_label(), layout.cancel, button.bg(Color::Gray), buf);
         }
     }
-
-    *row += 2;
 }
 
-/// Render a selector field (cycle with Left/Right).
-fn render_selector_field(
-    buf: &mut Buffer,
-    inner: &Rect,
-    row: &mut u16,
-    label: &str,
-    value: &str,
-    active: bool,
-) {
-    if *row >= inner.y + inner.height {
-        return;
-    }
-
-    let label_style = if active {
-        Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().fg(Color::DarkGray)
-    };
-    buf.set_string(inner.x, *row, format!(" {}:", label), label_style);
-
-    let value_y = *row + 1;
-    if value_y < inner.y + inner.height {
-        let val_style = if active {
-            Style::default().fg(Color::White)
-        } else {
-            Style::default().fg(Color::Gray)
-        };
-        let display = if active {
-            format!(" < {} >", value)
-        } else {
-            format!("   {}  ", value)
-        };
-        buf.set_string(inner.x + 1, value_y, &display, val_style);
-    }
-
-    *row += 2;
-}
-
-/// Render a checkbox field (toggle with Space).
-#[allow(clippy::too_many_arguments)]
-fn render_checkbox_field(
-    buf: &mut Buffer,
-    inner: &Rect,
-    row: &mut u16,
-    label: &str,
-    description: &str,
-    checked: bool,
-    available: bool,
-    active: bool,
-) {
-    if *row >= inner.y + inner.height {
-        return;
-    }
-
-    let label_style = if !available {
-        Style::default().fg(Color::DarkGray)
-    } else if active {
-        Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().fg(Color::DarkGray)
-    };
-    buf.set_string(inner.x, *row, format!(" {}:", label), label_style);
-
-    let value_y = *row + 1;
-    if value_y < inner.y + inner.height {
-        let val_style = if !available {
-            Style::default().fg(Color::DarkGray)
-        } else if active {
-            Style::default().fg(Color::White)
-        } else {
-            Style::default().fg(Color::Gray)
-        };
-        let check = if checked { "x" } else { " " };
-        let display = format!(" [{}] {}", check, description);
-        buf.set_string(inner.x + 1, value_y, &display, val_style);
-    }
-
-    *row += 2;
-}
-
-/// Find the longest common prefix among a list of strings.
-fn longest_common_prefix(strings: &[String]) -> Option<String> {
-    if strings.is_empty() {
-        return None;
-    }
-    let first = &strings[0];
-    let mut prefix_len = first.len();
-    for s in &strings[1..] {
-        prefix_len = prefix_len.min(s.len());
-        for (i, (a, b)) in first.bytes().zip(s.bytes()).enumerate() {
-            if a != b {
-                prefix_len = prefix_len.min(i);
-                break;
+impl NewSessionDialog {
+    fn render_choices(&self, layout: &DialogLayout, buf: &mut Buffer) {
+        let area = layout.choices;
+        let dim = Style::default().fg(Color::DarkGray);
+        if self.choices.is_empty() {
+            put("  No matching folder", area, dim, buf);
+        }
+        let visible = self.choices.iter().enumerate().skip(layout.first_choice);
+        for (y, (i, path)) in (area.y..area.bottom()).zip(visible) {
+            let row = Rect { y, height: 1, ..area };
+            let marker = if i == self.selected { '▸' } else { ' ' };
+            let name = printable(&format!("{marker} {}  ", folder_name(path)));
+            let (x, _) = buf.set_stringn(row.x, y, name, row.width as usize, Style::default());
+            put(&short_path(path), Rect { x, width: row.right() - x, ..row }, dim, buf);
+            if i == self.selected {
+                buf.set_style(row, Style::default().bg(Color::Indexed(238)));
             }
         }
     }
-    if prefix_len == 0 {
-        None
-    } else {
-        Some(first[..prefix_len].to_string())
+}
+
+/// Folder names may hold control characters.
+fn printable(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control()).collect()
+}
+
+/// What all the names start with, or `None` without names.
+fn common_prefix(names: &[String]) -> Option<String> {
+    let mut common = names.first()?.clone();
+    for name in &names[1..] {
+        let same = common.chars().zip(name.chars()).take_while(|(a, b)| a == b);
+        common = same.map(|(a, _)| a).collect();
     }
+    Some(common)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tui::test_helpers::render_to_string;
 
     #[test]
     fn text_input_insert_and_cursor() {
@@ -561,193 +580,131 @@ mod tests {
         assert_eq!(input.cursor, 4);
     }
 
-    #[test]
-    fn dialog_field_cycling() {
+    fn dialog() -> NewSessionDialog {
         let mut d = NewSessionDialog::default();
+        let known = ["/code/herald", "/code/website", "/work/api"];
+        d.open(known.map(PathBuf::from).to_vec(), Path::new("/code/website"));
+        d.provider_names = vec!["Claude Code".into()];
         d.worktree_available = true;
-        assert_eq!(d.active_field, DialogField::Nickname);
-        d.next_field();
-        assert_eq!(d.active_field, DialogField::Provider);
-        d.next_field();
-        assert_eq!(d.active_field, DialogField::WorkingDir);
-        d.next_field();
-        assert_eq!(d.active_field, DialogField::Worktree);
-        d.next_field();
-        assert_eq!(d.active_field, DialogField::Prompt);
-        d.next_field();
-        assert_eq!(d.active_field, DialogField::Nickname);
+        d
     }
 
     #[test]
-    fn dialog_field_cycling_skips_worktree_when_unavailable() {
-        let mut d = NewSessionDialog::default();
+    fn tab_visits_only_fields_with_a_choice() {
+        use DialogField::*;
+        let visit = |d: &mut NewSessionDialog| {
+            let mut seen = vec![d.active_field];
+            loop {
+                d.next_field();
+                if d.active_field == seen[0] {
+                    return seen;
+                }
+                seen.push(d.active_field);
+            }
+        };
+        let mut d = dialog();
+        assert_eq!(visit(&mut d), [Project, Place, Name]);
         d.worktree_available = false;
-        d.active_field = DialogField::WorkingDir;
-        d.next_field();
-        assert_eq!(d.active_field, DialogField::Prompt);
+        d.provider_names.push("Codex".into());
+        assert_eq!(visit(&mut d), [Project, Provider, Name]);
+        d.previous_field();
+        assert_eq!(d.active_field, Name);
     }
 
     #[test]
-    fn provider_cycling() {
-        let mut d = NewSessionDialog::default();
-        d.provider_names = vec!["Claude Code".into(), "Codex".into()];
-        assert_eq!(d.provider_index, 0);
-        assert_eq!(d.selected_provider_name(), "Claude Code");
-
-        d.next_provider();
+    fn providers_and_places_can_be_changed() {
+        let mut d = dialog();
+        d.provider_names.push("Codex".into());
+        d.step_provider(1);
         assert_eq!(d.provider_index, 1);
-        assert_eq!(d.selected_provider_name(), "Codex");
-
-        d.next_provider();
-        assert_eq!(d.provider_index, 0); // wraps around
-
-        d.prev_provider();
-        assert_eq!(d.provider_index, 1); // wraps backward
-    }
-
-    #[test]
-    fn worktree_toggle() {
-        let mut d = NewSessionDialog::default();
-        d.worktree_available = true;
-        assert!(!d.use_worktree);
-        d.toggle_worktree();
-        assert!(d.use_worktree);
-        d.toggle_worktree();
-        assert!(!d.use_worktree);
-    }
-
-    #[test]
-    fn worktree_toggle_disabled_when_unavailable() {
-        let mut d = NewSessionDialog::default();
-        d.worktree_available = false;
-        d.toggle_worktree();
-        assert!(!d.use_worktree);
-    }
-
-    #[test]
-    fn validation() {
-        let mut d = NewSessionDialog::default();
-        assert!(!d.is_valid());
-        d.nickname.set("test".into());
-        assert!(!d.is_valid());
-        d.prompt.set("fix tests".into());
-        assert!(d.is_valid());
-    }
-
-    #[test]
-    fn reset_clears_all() {
-        let mut d = NewSessionDialog::default();
-        d.nickname.set("test".into());
-        d.prompt.set("prompt".into());
-        d.working_dir.set("/tmp".into());
-        d.provider_index = 1;
-        d.use_worktree = true;
-        d.active_field = DialogField::Prompt;
-        d.visible = true;
-        d.reset();
-        assert!(d.nickname.text.is_empty());
-        assert!(d.prompt.text.is_empty());
-        assert!(!d.visible);
-        assert_eq!(d.active_field, DialogField::Nickname);
+        d.step_provider(1);
         assert_eq!(d.provider_index, 0);
+        d.step_provider(-1);
+        assert_eq!(d.provider_index, 1);
+
+        d.set_worktree(true);
+        assert!(d.use_worktree);
+        d.worktree_available = false;
+        d.set_worktree(true);
         assert!(!d.use_worktree);
     }
 
     #[test]
-    fn active_input_returns_none_for_non_text_fields() {
-        let mut d = NewSessionDialog::default();
-        d.active_field = DialogField::Provider;
-        assert!(d.active_input().is_none());
-        d.active_field = DialogField::Worktree;
-        assert!(d.active_input().is_none());
-        d.active_field = DialogField::Nickname;
-        assert!(d.active_input().is_some());
+    fn projects_are_found_by_name_or_path() {
+        let mut d = dialog();
+        assert_eq!(d.project(), Some(&PathBuf::from("/code/website")));
+        d.query.set("API".into());
+        d.update_choices();
+        assert_eq!(d.choices, [PathBuf::from("/work/api")]);
+        d.query.set("nothing-like-it".into());
+        d.update_choices();
+        assert_eq!(d.project(), None);
+
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["project-one", "project-two"] {
+            std::fs::create_dir(dir.path().join(name)).unwrap();
+        }
+        d.query.set(format!("{}/pro", dir.path().display()));
+        d.update_choices();
+        assert_eq!(d.choices.len(), 2);
+        assert!(d.complete_path());
+        assert!(d.query.text.ends_with("/project-"));
+        assert!(!d.complete_path());
+        d.query.insert('t');
+        assert!(d.complete_path());
+        assert!(d.query.text.ends_with("/project-two/"));
+        assert_eq!(d.project(), Some(&dir.path().join("project-two")));
     }
 
     #[test]
-    fn longest_common_prefix_single_string() {
-        let strings = vec!["/usr/local".to_string()];
-        assert_eq!(longest_common_prefix(&strings), Some("/usr/local".to_string()));
+    fn dialog_as_it_opens() {
+        insta::assert_snapshot!(render_to_string(&dialog(), 80, 24));
     }
 
     #[test]
-    fn longest_common_prefix_multiple_with_common() {
-        let strings = vec![
-            "/usr/local/bin".to_string(),
-            "/usr/local/lib".to_string(),
-            "/usr/local/share".to_string(),
-        ];
-        assert_eq!(longest_common_prefix(&strings), Some("/usr/local/".to_string()));
+    fn dialog_with_other_options() {
+        let mut d = dialog();
+        d.provider_names.push("Codex".into());
+        d.worktree_available = false;
+        d.name.set("mine".into());
+        d.query.set("nothing-like-it".into());
+        d.update_choices();
+        insta::assert_snapshot!(render_to_string(&d, 80, 24));
     }
 
     #[test]
-    fn longest_common_prefix_empty_input() {
-        let strings: Vec<String> = vec![];
-        assert_eq!(longest_common_prefix(&strings), None);
-    }
-
-    #[test]
-    fn longest_common_prefix_no_common_prefix() {
-        let strings = vec!["alpha".to_string(), "beta".to_string()];
-        assert_eq!(longest_common_prefix(&strings), None);
-    }
-
-    #[test]
-    fn dialog_default_state() {
-        use crate::tui::test_helpers::buffer_to_string;
-        use ratatui::buffer::Buffer;
-        use ratatui::layout::Rect;
-
-        let mut dialog = NewSessionDialog::default();
-        dialog.visible = true;
-        dialog.provider_names = vec!["Claude Code".into()];
+    fn clicks_find_what_is_drawn() {
+        let mut d = dialog();
+        d.open((0..9).map(|i| format!("/code/p{i}").into()).collect(), Path::new("/code/p7"));
+        d.provider_names = vec!["Claude Code".into(), "Codex".into()];
+        d.worktree_available = true;
         let area = Rect::new(0, 0, 80, 24);
-        let mut buf = Buffer::empty(area);
-        Widget::render(&dialog, area, &mut buf);
-        let output = buffer_to_string(&buf);
-        insta::assert_snapshot!(output);
+        let text = render_to_string(&d, 80, 24);
+        let at = |wanted: &str| {
+            let (y, line) = text.lines().enumerate().find(|(_, l)| l.contains(wanted)).unwrap();
+            let x = line[..line.find(wanted).unwrap()].width();
+            d.target_at(area, Position::new(x as u16, y as u16))
+        };
+        assert_eq!(at("p2  "), Some(DialogTarget::Choice(2)));
+        assert_eq!(at("p7  "), Some(DialogTarget::Choice(7)));
+        assert_eq!(at("This folder"), Some(DialogTarget::Here));
+        assert_eq!(at("New worktree"), Some(DialogTarget::Worktree));
+        assert_eq!(at("Codex"), Some(DialogTarget::Provider(1)));
+        assert_eq!(at("Taken from"), Some(DialogTarget::Name));
+        assert_eq!(at("Start"), Some(DialogTarget::Start));
+        assert_eq!(at("Cancel"), Some(DialogTarget::Cancel));
+        assert_eq!(at("New Session"), None);
     }
 
     #[test]
-    fn dialog_with_input() {
-        use crate::tui::test_helpers::buffer_to_string;
-        use ratatui::buffer::Buffer;
-        use ratatui::layout::Rect;
-
-        let mut dialog = NewSessionDialog::default();
-        dialog.visible = true;
-        dialog.provider_names = vec!["Claude Code".into(), "Codex".into()];
-        dialog.worktree_available = true;
-        dialog.nickname.set("my-session".into());
-        dialog.working_dir.set("/home/user/project".into());
-        dialog.prompt.set("fix the tests".into());
-        dialog.active_field = DialogField::Prompt;
-        let area = Rect::new(0, 0, 80, 24);
-        let mut buf = Buffer::empty(area);
-        Widget::render(&dialog, area, &mut buf);
-        let output = buffer_to_string(&buf);
-        insta::assert_snapshot!(output);
-    }
-
-    #[test]
-    fn dialog_long_prompt_does_not_overflow() {
-        use crate::tui::test_helpers::buffer_to_string;
-        use ratatui::buffer::Buffer;
-        use ratatui::layout::Rect;
-
-        let mut dialog = NewSessionDialog::default();
-        dialog.visible = true;
-        dialog.provider_names = vec!["Claude Code".into()];
-        dialog.nickname.set("sess".into());
-        dialog.prompt.set(
-            "if the text is more than a certain set of characters it overflows all the way to the right"
-                .into(),
-        );
-        dialog.active_field = DialogField::Prompt;
-        let area = Rect::new(0, 0, 80, 24);
-        let mut buf = Buffer::empty(area);
-        Widget::render(&dialog, area, &mut buf);
-        let output = buffer_to_string(&buf);
-        insta::assert_snapshot!(output);
+    fn any_size_can_be_drawn() {
+        let mut d = dialog();
+        d.provider_names.push("Codex".into());
+        for width in 0..60 {
+            for height in 0..24 {
+                render_to_string(&d, width, height);
+                d.target_at(Rect::new(0, 0, width, height), Position::new(width / 2, height / 2));
+            }
+        }
     }
 }

@@ -1,7 +1,8 @@
 //! Dialog to commit a session's changes, push them and open a pull request.
 
+use crossterm::event::KeyCode;
 use ratatui::buffer::Buffer;
-use ratatui::layout::Rect;
+use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Widget, Wrap};
@@ -18,6 +19,8 @@ const STEPS: [(Step, &str); 3] = [
 ];
 /// Longer first lines get cut off by git tools and GitHub.
 const TITLE_LIMIT: usize = 72;
+/// The row inside the border that has the first step.
+const STEPS_ROW: u16 = 3;
 
 pub enum Progress {
     Editing,
@@ -78,28 +81,66 @@ impl Drop for PublishDialog {
     }
 }
 
-impl Widget for &PublishDialog {
-    fn render(self, area: Rect, buf: &mut Buffer) {
+impl PublishDialog {
+    /// Where the dialog is drawn, if there is room for it.
+    fn dialog_area(&self, area: Rect) -> Option<Rect> {
         // The plan can be long, and the user should see as much as fits.
         let most = if let Progress::Confirming(_) = self.progress { area.height } else { 12 };
         let (width, height) = (area.width.min(70), area.height.min(most));
-        if width < 20 || height < 5 {
-            return;
-        }
-        let area = Rect {
+        (width >= 20 && height >= 5).then(|| Rect {
             x: area.x + (area.width - width) / 2,
             y: area.y + (area.height - height) / 2,
             width,
             height,
-        };
-        let dim = Style::default().fg(Color::DarkGray);
-        let hint = match self.progress {
+        })
+    }
+
+    fn hint(&self) -> &'static str {
+        match self.progress {
             Progress::Editing => " Enter:continue  Up/Down:choose  Esc:cancel ",
             Progress::Checking(_) => " Esc:cancel ",
             Progress::Confirming(_) => " Enter:go ahead  Esc:cancel ",
             Progress::Working(..) => " Esc:stop ",
             Progress::Done(_) => " Enter:close ",
-        };
+        }
+    }
+
+    /// Choose the step that was clicked, or return the key that does the same
+    /// as the hint that was clicked.
+    pub fn click(&mut self, area: Rect, at: Position) -> Option<KeyCode> {
+        let area = self.dialog_area(area)?;
+        if !area.contains(at) {
+            return None;
+        }
+        if at.y == area.bottom() - 1 {
+            let column = at.x.checked_sub(area.x + 1)? as usize;
+            let mut start = 1;
+            for part in self.hint().trim().split("  ") {
+                if (start..start + part.len()).contains(&column) {
+                    return match part.split(':').next()? {
+                        "Enter" => Some(KeyCode::Enter),
+                        "Esc" => Some(KeyCode::Esc),
+                        _ => None,
+                    };
+                }
+                start += part.len() + 2;
+            }
+        } else if let (Progress::Editing, Some(step)) =
+            (&self.progress, at.y.checked_sub(area.y + 1 + STEPS_ROW))
+        {
+            if (step as usize) < STEPS.len() {
+                self.step = step as usize;
+            }
+        }
+        None
+    }
+}
+
+impl Widget for &PublishDialog {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        let Some(area) = self.dialog_area(area) else { return };
+        let dim = Style::default().fg(Color::DarkGray);
+        let hint = self.hint();
         let block = Block::default()
             .title(" Publish Changes ")
             .title_bottom(Line::styled(hint, dim))
@@ -128,7 +169,7 @@ impl Widget for &PublishDialog {
         self.title.render(Rect { x: inner.x + 1, width: inner.width - 2, ..row(1) }, buf);
         for (i, (_, label)) in STEPS.iter().enumerate() {
             let (marker, style) = if i == self.step { ("▸", bold) } else { (" ", Style::default()) };
-            Line::styled(format!(" {marker} {label}"), style).render(row(3 + i as u16), buf);
+            Line::styled(format!(" {marker} {label}"), style).render(row(STEPS_ROW + i as u16), buf);
         }
         if self.busy {
             let warning = " The session is still working. Its files may change.";
@@ -229,5 +270,24 @@ mod tests {
         for (w, h) in [(20, 5), (60, 6), (60, 40)] {
             draw(&dialog, w, h);
         }
+    }
+
+    #[test]
+    fn steps_and_hints_can_be_clicked() {
+        let mut dialog = PublishDialog::new(SessionId("s".into()), "t", false);
+        let area = Rect::new(0, 0, 60, 12);
+        let text = draw(&dialog, 60, 12);
+        let mut click = |wanted: &str| {
+            let (y, line) = text.lines().enumerate().find(|(_, l)| l.contains(wanted)).unwrap();
+            let x = line[..line.find(wanted).unwrap()].chars().count();
+            let key = dialog.click(area, Position::new(x as u16, y as u16));
+            (key, dialog.step())
+        };
+        assert_eq!(click("Commit, push"), (None, Step::PullRequest));
+        assert_eq!(click("Commit and push"), (None, Step::Push));
+        assert_eq!(click("Title:"), (None, Step::Push));
+        assert_eq!(click("Enter:"), (Some(KeyCode::Enter), Step::Push));
+        assert_eq!(click("Up/Down"), (None, Step::Push));
+        assert_eq!(click("cancel"), (Some(KeyCode::Esc), Step::Push));
     }
 }

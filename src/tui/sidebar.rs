@@ -1,5 +1,5 @@
 use ratatui::buffer::Buffer;
-use ratatui::layout::Rect;
+use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem, Widget};
@@ -19,6 +19,28 @@ pub struct Sidebar<'a> {
     active_session_id: Option<&'a str>,
     selected_index: usize,
     has_focus: bool,
+    buttons: &'a [(String, String)],
+}
+
+/// Something in the sidebar that can be clicked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SidebarTarget {
+    Session(usize),
+    Button(usize),
+}
+
+/// The rows for sessions and the rows for buttons.
+fn split_rows(area: Rect, buttons: usize) -> (Rect, Rect) {
+    let inner = Block::default().borders(Borders::ALL).inner(area);
+    // Sessions matter more if there is no room for both.
+    let height = if inner.height as usize >= buttons + 3 { buttons as u16 } else { 0 };
+    let list = Rect { height: inner.height - height, ..inner };
+    (list, Rect { y: list.bottom(), height, ..inner })
+}
+
+/// The first session to draw, so that the selected one is in sight.
+fn first_session(selected: usize, list: Rect) -> usize {
+    (selected + 1).saturating_sub(list.height.max(1) as usize)
 }
 
 impl<'a> Sidebar<'a> {
@@ -33,7 +55,24 @@ impl<'a> Sidebar<'a> {
             active_session_id,
             selected_index,
             has_focus,
+            buttons: &[],
         }
+    }
+
+    /// Show buttons below the sessions, each with a label and its key.
+    pub fn buttons(mut self, buttons: &'a [(String, String)]) -> Self {
+        self.buttons = buttons;
+        self
+    }
+
+    /// What is at a position on the screen.
+    pub fn target_at(&self, area: Rect, at: Position) -> Option<SidebarTarget> {
+        let (list, buttons) = split_rows(area, self.buttons.len());
+        if buttons.contains(at) {
+            return Some(SidebarTarget::Button((at.y - buttons.y) as usize));
+        }
+        let index = first_session(self.selected_index, list) + at.y.checked_sub(list.y)? as usize;
+        (list.contains(at) && index < self.sessions.len()).then_some(SidebarTarget::Session(index))
     }
 }
 
@@ -61,10 +100,14 @@ impl<'a> Widget for Sidebar<'a> {
             .borders(Borders::ALL)
             .border_style(Style::default().fg(border_color));
 
+        let (list_area, button_area) = split_rows(area, self.buttons.len());
+        Widget::render(block, area, buf);
+
         let items: Vec<ListItem> = self
             .sessions
             .iter()
             .enumerate()
+            .skip(first_session(self.selected_index, list_area))
             .map(|(i, session)| {
                 let is_active = self
                     .active_session_id
@@ -159,8 +202,15 @@ impl<'a> Widget for Sidebar<'a> {
             })
             .collect();
 
-        let list = List::new(items).block(block);
-        Widget::render(list, area, buf);
+        Widget::render(List::new(items), list_area, buf);
+
+        for (y, (label, key)) in (button_area.y..button_area.bottom()).zip(self.buttons) {
+            let row = Rect { y, height: 1, ..button_area };
+            let key = Line::styled(format!(" {key} "), Style::default().fg(DIM));
+            let room = row.width.saturating_sub(key.width() as u16);
+            buf.set_stringn(row.x, y, format!(" {label}"), room as usize, Style::default().fg(CYAN));
+            key.render(Rect { x: row.x + room, width: row.width - room, ..row }, buf);
+        }
     }
 }
 
@@ -227,6 +277,31 @@ mod tests {
         let widget = Sidebar::new(&sessions, Some("s1"), 0, false);
         let output = render_to_string(widget, 30, 10);
         insta::assert_snapshot!(output);
+    }
+
+    #[test]
+    fn buttons_and_sessions_can_be_clicked() {
+        let sessions: Vec<Session> =
+            (0..9).map(|i| running_session(&format!("s{i}"), &format!("session-{i}"))).collect();
+        let sessions: Vec<&Session> = sessions.iter().collect();
+        let buttons = [
+            ("+ New in a-project-with-a-long-name".to_string(), "n".to_string()),
+            ("+ New in…".to_string(), "N".to_string()),
+        ];
+        let widget = || Sidebar::new(&sessions, None, 6, true).buttons(&buttons);
+        insta::assert_snapshot!(render_to_string(widget(), 30, 8));
+        let area = Rect::new(0, 0, 30, 8);
+        let at = |x, y| widget().target_at(area, Position::new(x, y));
+        assert_eq!(at(5, 0), None);
+        assert_eq!(at(5, 1), Some(SidebarTarget::Session(3)));
+        assert_eq!(at(5, 4), Some(SidebarTarget::Session(6)));
+        assert_eq!(at(5, 5), Some(SidebarTarget::Button(0)));
+        assert_eq!(at(28, 6), Some(SidebarTarget::Button(1)));
+        assert_eq!(at(29, 1), None);
+        assert_eq!(at(5, 7), None);
+
+        let widget = Sidebar::new(&sessions[..1], None, 0, true).buttons(&buttons);
+        assert_eq!(widget.target_at(area, Position::new(5, 2)), None);
     }
 
     #[test]

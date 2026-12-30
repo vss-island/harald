@@ -1,0 +1,23 @@
+---
+source: src/tui/dialogs.rs
+expression: "render_to_string(&d, 80, 24)"
+---
+
+
+
+
+  ┌ New Session ─────────────────────────────────────────────────────────────┐
+  │ Project   nothing-like-it                                                │
+  │             No matching folder                                           │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  │ Run in    (•) This folder   (worktrees need a git commit)                │
+  │ Agent     (•) Claude Code   ( ) Codex                                    │
+  │ Name      mine                                                           │
+  │                                                                          │
+  │  Start (Enter)    Cancel (Esc)                                           │
+  └ Up/Down:choose  Tab:options ─────────────────────────────────────────────┘

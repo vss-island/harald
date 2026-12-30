@@ -23,7 +23,7 @@ Herald is a TUI session orchestrator that manages multiple concurrent Claude Cod
 
 ### Core Data Flow
 
-1. **Session launch** — `SessionManager::launch()` creates a tmux window, writes hook config to `~/.claude/settings.local.json`, sends `claude` command, spawns a `HookListener`
+1. **Session launch** — `SessionManager::launch()` creates a tmux window, writes the hooks to a settings file of its own in the runtime directory, runs `claude --settings <file>`, spawns a `HookListener`
 2. **Event reception** — Claude Code fires hook events → hook script (Python/Bash) forwards via Unix domain socket → `HookListener` deserializes and sends to `AttentionQueue`
 3. **Priority queue** — `AttentionQueue` maintains at most one entry per session, with priority replacement, error debounce (2s), and fairness cooldown (5s per tier)
 4. **Rendering** — Event loop (`main.rs`) uses `tokio::select!` over keyboard events, hook events, and render ticks. `App::render()` draws sidebar + main area via ratatui
@@ -37,11 +37,12 @@ Herald is a TUI session orchestrator that manages multiple concurrent Claude Cod
 | `src/events/queue.rs` | Priority-based attention queue with debounce, fairness, and stale entry expiry |
 | `src/events/hook_listener.rs` | Unix socket listener with buffer-file recovery for crash resilience |
 | `src/events/status_mapper.rs` | Pure function mapping hook events → SessionStatus transitions |
+| `src/projects.rs` | Recent projects, path completion and names for sessions |
 | `src/config.rs` | TOML keybinding config loader (`herald.toml`) |
 | `src/input/batcher.rs` | Keystroke batching — literal keys batched and flushed after 8ms to reduce tmux spawns |
 | `src/input/tmux_keys.rs` | Key-to-tmux escape sequence mapping |
 | `src/tui/sidebar.rs` | Session list widget with status-colored indicators |
-| `src/tui/dialogs.rs` | New session dialog with Tab field cycling and path completion |
+| `src/tui/dialogs.rs` | Text fields, and the dialog to start a session in another project |
 | `src/tmux/commands.rs` | tmux CLI wrappers |
 | `src/host/server.rs` | Native backend: background process that owns one session's terminal (`herald __host <spec>`) |
 | `src/host/client.rs` | Herald's connection to a host: launch, reconnect, input, kill |
@@ -74,7 +75,7 @@ Any → Error (on unrecoverable failure)
 
 `App` uses a `Focus` enum (`Sidebar | MainArea | Dialog | Diff`) to route all keyboard input:
 
-- **Sidebar** — session navigation (j/k/Enter), new session (n), kill (x), dismiss (d), view changes (v), quit (q)
+- **Sidebar** — session navigation (j/k/Enter), new session (n, or N to choose where), kill (x), dismiss (d), view changes (v), quit (q)
 - **MainArea** — all keys forwarded to tmux pane except `Ctrl+G` (return to sidebar)
 - **Dialog** — text field editing with Tab for field cycling and path completion
 - **Diff** — view of a session's changes, drawn over the main area. Comments on lines can be put in the session's prompt

@@ -239,6 +239,7 @@ mod tests {
             tool_input: None,
             cwd: None,
             notification_type: None,
+            prompt: None,
         }
     }
 
