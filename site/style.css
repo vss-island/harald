@@ -61,6 +61,7 @@ figure { margin: 0; }
 .list { border-color: #ff5555; }
 .list > b { color: #ff7b7b; }
 .list div { padding: 1px 4px; }
+.list .proj { display: flex; justify-content: space-between; }
 .list .on { background: #32324a; font-weight: 700; }
 .bar { grid-column: 1 / -1; background: #1e1e2e; color: #a5a5b5; }
 .bar b { background: #4fd6e0; color: #10101a; padding: 0 8px; margin-right: 8px; }

@@ -18,7 +18,7 @@
   </div>
   <figure>
     <div class="screen">
-      <div class="pane"><b>fix-auth — …/demo/api — 19s — "Fix the login redirect"</b>
+      <div class="pane"><b>fix-login-redirect — …/code/api — 19s — "Fix the login redirect"</b>
 <pre><span class="d">&gt; Fix the login redirect</span>
 
 <span class="g">●</span> <strong>Read</strong>(src/login.ts)
@@ -32,13 +32,15 @@
  <span class="c">❯ 1. Yes</span>
    2. No</pre></div>
       <div class="pane list"><b>Sessions (3)</b>
-        <div class="b">&nbsp;◐ add-tests [running]</div>
-        <div class="on r"><span class="c">▸</span>● fix-auth [needs input]</div>
-        <div class="g">&nbsp;✓ docs-copy [done]</div>
+        <div class="d proj"><span>api</span><span>+ n</span></div>
+        <div class="on r"><span class="c">▸</span>● fix-login-redirect [needs input]</div>
+        <div class="b">&nbsp;◐ add-billing-tests [running]</div>
+        <div class="d proj"><span>website</span><span>+</span></div>
+        <div class="g">&nbsp;✓ reword-setup-guide [done]</div>
       </div>
-      <div class="bar"><b>herald</b><span class="c">TERMINAL</span> | 3 sessions | <strong class="r">2 need attention</strong> | q:quit n:new x:kill C-g:sidebar</div>
+      <div class="bar"><b>herald</b><span class="c">TERMINAL</span> | 3 sessions | <strong class="r">2 need attention</strong> | C-g:sidebar q:quit n:new x:kill v:changes</div>
     </div>
-    <figcaption>An example: Herald has switched to <strong>fix-auth</strong>, which is waiting for permission.</figcaption>
+    <figcaption>An example: Herald has switched to <strong>fix-login-redirect</strong>, which is waiting for permission.</figcaption>
   </figure>
 </header>
 
@@ -48,9 +50,11 @@
   <a href="#first-session">First session</a>
   <a href="#statuses">Statuses</a>
   <a href="#attention">Auto-switch</a>
+  <a href="#changes">Changes</a>
   <a href="#keys">Keys</a>
   <a href="#worktrees">Worktrees</a>
   <a href="#quit">Quit and return</a>
+  <a href="#native">Without tmux</a>
   <a href="#configuration">Configuration</a>
   <a href="#files">Files</a>
   <a href="#troubleshooting">Troubleshooting</a>
@@ -61,10 +65,11 @@
 <h2>Install</h2>
 <p>Herald runs on macOS and Linux and is built from source. You need:</p>
 <ul>
-  <li><strong>tmux 3.0 or later.</strong> <code>brew install tmux</code> on macOS, <code>sudo apt install tmux</code> on Debian or Ubuntu.</li>
+  <li><strong>tmux 3.0 or later.</strong> <code>brew install tmux</code> on macOS, <code>sudo apt install tmux</code> on Debian or Ubuntu. You can also <a href="#native">run Herald without tmux</a>.</li>
   <li><strong>Claude Code</strong>, signed in, with <code>claude</code> on your PATH.</li>
   <li><strong>Python 3.</strong> Claude Code uses it to tell Herald what each session is doing.</li>
   <li><strong>Rust 1.92 or later</strong>, to build Herald.</li>
+  <li><strong>GitHub CLI</strong> (<code>gh</code>), signed in, only if you want to open pull requests from Herald.</li>
 </ul>
 <div class="copy"><pre><code>cargo install --git https://github.com/vss-island/herald</code></pre></div>
 <p>Run the same command again to update. To work from a copy of the code instead, clone the repository and run <code>cargo install --path .</code> inside it.</p>
@@ -76,13 +81,14 @@
   <li>Go to your project and start Herald.
     <div class="copy"><pre><code>cd ~/code/my-project
 herald</code></pre></div></li>
-  <li>Press <kbd>n</kbd> to open the new session form.</li>
-  <li>Type a nickname, such as <code>fix-auth</code>, and press <kbd>Enter</kbd> to move to the next field.</li>
-  <li>Check the directory. It starts as the folder you ran Herald from, and <kbd>Tab</kbd> completes a path.</li>
-  <li>If you want the session to have its own copy of the repository, press <kbd>Space</kbd> on <a href="#worktrees">Worktree</a>.</li>
-  <li>Type the prompt and press <kbd>Enter</kbd>. Herald starts Claude Code, waits two seconds, then types your prompt.</li>
+  <li>Press <kbd>n</kbd>. Claude Code starts in that project.</li>
+  <li>Type your first message. Herald names the session after it: "Fix the login redirect" becomes <code>fix-login-redirect</code>.</li>
 </ol>
-<p>You are now typing in that session. Press <kbd>Ctrl</kbd>+<kbd>G</kbd> to go back to the sidebar, where you can start another one.</p>
+<p>Press <kbd>Ctrl</kbd>+<kbd>G</kbd> to go back to the sidebar, where you can start another session.</p>
+
+<h3>Work in another project</h3>
+<p>Press <kbd>N</kbd> to choose where a session runs. Search your recent projects or type a path such as <code>~/code/api</code>, then press <kbd>Enter</kbd>. Press <kbd>Tab</kbd> first if you want a <a href="#worktrees">new worktree</a> or a name of your own.</p>
+<p>The sidebar groups sessions by project. <kbd>n</kbd> starts a session in the project of the selected session, which is marked <code>+ n</code>. If you start Herald outside a git repository, it begins with the project you used last.</p>
 </section>
 
 <section id="statuses">
@@ -91,12 +97,12 @@ herald</code></pre></div></li>
 <table>
   <thead><tr><th>Status</th><th>Meaning</th></tr></thead>
   <tbody>
-    <tr><td><span class="st dim">○ starting</span></td><td>Herald has not heard from the session since it was started or found again.</td></tr>
+    <tr><td><span class="st dim">○ ready</span></td><td>The session is waiting for its first message, or Herald has just found it again and has no news from it yet.</td></tr>
     <tr><td><span class="st run">◐ running</span></td><td>Claude Code is working.</td></tr>
     <tr><td><span class="st red">● needs input</span></td><td>Claude Code is asking for permission to use a tool.</td></tr>
     <tr><td><span class="st red">● error</span></td><td>A tool call failed. Claude Code may carry on by itself, and the status then goes back to running.</td></tr>
     <tr><td><span class="st green">✓ done</span></td><td>Claude Code has finished its turn and is waiting for you.</td></tr>
-    <tr><td><span class="st green">✓ stopped</span></td><td>You dismissed a finished session.</td></tr>
+    <tr><td><span class="st green">✓ stopped</span></td><td>You dismissed a finished turn, or the session has ended.</td></tr>
     <tr><td><span class="st red">✗ error</span></td><td>You dismissed an error.</td></tr>
   </tbody>
 </table>
@@ -111,8 +117,25 @@ herald</code></pre></div></li>
   <li>Permission prompts</li>
   <li>Finished turns</li>
 </ol>
-<p>Within each group, the one that has waited longest comes first. Herald never switches while you are typing in a session or filling in the new session form.</p>
-<p>To clear an alert, answer the session. For errors and finished turns you can also press <kbd>d</kbd> in the sidebar.</p>
+<p>Within each group, the one that has waited longest comes first. Herald never switches while you are in a session, looking at changes or filling in a form.</p>
+<p>To clear an alert, answer the session. You can also dismiss it with <kbd>d</kbd> in the sidebar. Herald still brings the session up again when it next needs you.</p>
+</section>
+
+<section id="changes">
+<h2>Review and publish changes</h2>
+<p>Press <kbd>v</kbd> in the sidebar to see what the selected session has changed, new files included. The view updates while the session works. <kbd>Tab</kbd> switches between uncommitted changes and everything on the branch.</p>
+
+<h3>Send comments to Claude Code</h3>
+<ol>
+  <li>Move to a line and press <kbd>c</kbd>. Type your comment and press <kbd>Enter</kbd>.</li>
+  <li>When you have written all your comments, press <kbd>s</kbd>. Herald opens the session.</li>
+  <li>Press <kbd>Ctrl</kbd>+<kbd>S</kbd> to put the comments in the prompt, then <kbd>Enter</kbd> to send them.</li>
+</ol>
+<p>To remove a comment, press <kbd>c</kbd> on it, delete the text and press <kbd>Enter</kbd>. Unsent comments are lost when you quit Herald.</p>
+
+<h3>Commit, push and open a pull request</h3>
+<p>Press <kbd>P</kbd> in the changes view, type a title and choose how far to go: commit, commit and push, or commit, push and open a pull request. Herald commits all the changes. It first shows the files and where they will go, and does nothing until you press <kbd>Enter</kbd> again.</p>
+<p>Herald does not push to the main branch of the remote. Use a session with its own worktree for work you want to push.</p>
 </section>
 
 <section id="keys">
@@ -121,13 +144,15 @@ herald</code></pre></div></li>
 <table>
   <thead><tr><th>Key</th><th>Action</th></tr></thead>
   <tbody>
-    <tr><td><kbd>n</kbd></td><td>New session</td></tr>
+    <tr><td><kbd>n</kbd></td><td>New session in the current project</td></tr>
+    <tr><td><kbd>N</kbd></td><td>New session in another project, in a new worktree or with your own name</td></tr>
     <tr><td><kbd>j</kbd> or <kbd>↓</kbd></td><td>Next session</td></tr>
     <tr><td><kbd>k</kbd> or <kbd>↑</kbd></td><td>Previous session</td></tr>
     <tr><td><kbd>Enter</kbd></td><td>Open the selected session</td></tr>
     <tr><td><kbd>Tab</kbd></td><td>Go back to the session on screen</td></tr>
+    <tr><td><kbd>v</kbd></td><td>View the selected session's changes</td></tr>
     <tr><td><kbd>d</kbd></td><td>Dismiss the selected session's alert</td></tr>
-    <tr><td><kbd>x</kbd> or <kbd>Delete</kbd></td><td>End the selected session at once, <a href="#worktrees">with its worktree</a></td></tr>
+    <tr><td><kbd>x</kbd> or <kbd>Delete</kbd></td><td>End the selected session. Herald asks first if that would delete a <a href="#worktrees">worktree</a>.</td></tr>
     <tr><td><kbd>q</kbd> or <kbd>Ctrl</kbd>+<kbd>C</kbd></td><td>Quit Herald and leave the sessions running</td></tr>
   </tbody>
 </table>
@@ -136,44 +161,75 @@ herald</code></pre></div></li>
   <thead><tr><th>Key</th><th>Action</th></tr></thead>
   <tbody>
     <tr><td><kbd>Ctrl</kbd>+<kbd>G</kbd></td><td>Return to the sidebar</td></tr>
-    <tr><td><kbd>Page Up</kbd> / <kbd>Page Down</kbd></td><td>Scroll five lines. The mouse wheel scrolls three.</td></tr>
-    <tr><td><kbd>Esc</kbd></td><td>Goes to Claude Code, where it interrupts the current turn</td></tr>
-    <tr><td>Letters, <kbd>Enter</kbd>, <kbd>Tab</kbd>, <kbd>Shift</kbd>+<kbd>Tab</kbd>, arrows, <kbd>Backspace</kbd></td><td>Go to Claude Code</td></tr>
+    <tr><td><kbd>Page Up</kbd> / <kbd>Page Down</kbd></td><td>Scroll five lines</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>S</kbd></td><td>Insert your comments, when there are any to send</td></tr>
+    <tr><td>Everything else</td><td>Goes to Claude Code, with <a href="#missing-keys">a few exceptions in tmux</a></td></tr>
   </tbody>
 </table>
-<p>Typing while scrolled back returns you to the latest output. <a href="#ctrl-keys">Other Ctrl shortcuts do not reach Claude Code</a>.</p>
 <h3>New session form</h3>
 <table>
   <thead><tr><th>Key</th><th>Action</th></tr></thead>
   <tbody>
-    <tr><td><kbd>Enter</kbd></td><td>Next field, or start the session from the prompt field</td></tr>
-    <tr><td><kbd>Tab</kbd></td><td>Next field, or complete the path in the directory field</td></tr>
-    <tr><td><kbd>Space</kbd></td><td>Turn the worktree option on or off</td></tr>
+    <tr><td><kbd>↑</kbd> / <kbd>↓</kbd></td><td>Choose a project</td></tr>
+    <tr><td><kbd>Tab</kbd></td><td>Complete the path, or go to the next option</td></tr>
+    <tr><td><kbd>Space</kbd></td><td>Switch between this folder and a new worktree, when that option is selected</td></tr>
+    <tr><td><kbd>Enter</kbd></td><td>Start the session</td></tr>
     <tr><td><kbd>Esc</kbd></td><td>Cancel</td></tr>
   </tbody>
 </table>
+<h3>Changes</h3>
+<table class="wrap">
+  <thead><tr><th>Key</th><th>Action</th></tr></thead>
+  <tbody>
+    <tr><td><kbd>j</kbd> / <kbd>k</kbd></td><td>Next or previous line</td></tr>
+    <tr><td><kbd>Page Down</kbd> / <kbd>Page Up</kbd></td><td>Next or previous page</td></tr>
+    <tr><td><kbd>n</kbd> / <kbd>p</kbd></td><td>Next or previous file</td></tr>
+    <tr><td><kbd>g</kbd> / <kbd>G</kbd></td><td>First or last line</td></tr>
+    <tr><td><kbd>Tab</kbd></td><td>Switch between uncommitted changes and the whole branch</td></tr>
+    <tr><td><kbd>c</kbd></td><td>Comment on the line or file</td></tr>
+    <tr><td><kbd>s</kbd></td><td>Open the session to send the comments</td></tr>
+    <tr><td><kbd>P</kbd></td><td>Commit, push or open a pull request</td></tr>
+    <tr><td><kbd>r</kbd></td><td>Refresh</td></tr>
+    <tr><td><kbd>Esc</kbd>, <kbd>q</kbd> or <kbd>v</kbd></td><td>Close</td></tr>
+  </tbody>
+</table>
+<h3>Mouse</h3>
+<p>Click a session to open it, or a project's name to start a session there. You can also click <code>+ Other project…</code>, the forms, lines in the changes view and most of the hints in the status bar. The wheel scrolls. Quitting and ending a session need the keyboard.</p>
+<p>To select text, hold <kbd>Shift</kbd> while you drag, or <kbd>Option</kbd> in iTerm2.</p>
 </section>
 
 <section id="worktrees">
 <h2>Use worktrees to keep sessions apart</h2>
-<p>With <strong>Worktree</strong> on, the session works in its own <a href="https://git-scm.com/docs/git-worktree">git worktree</a>, on a new branch named after it, such as <code>herald/fix-auth-5cdd5ae4</code>. It starts from your last commit, so uncommitted changes are not included.</p>
-<p>Turn it on when you run more than one session in the same repository. Herald can follow only one session per folder: a second one there takes over the first one's updates.</p>
+<p>Sessions in the same folder edit the same files. To keep them apart, press <kbd>N</kbd> and choose <strong>New worktree</strong>. The session then works in its own <a href="https://git-scm.com/docs/git-worktree">git worktree</a>, on a new branch such as <code>herald/docs-copy-161c1563</code>.</p>
+<p>The worktree starts from your last commit, so uncommitted changes are not included. The project has to be a git repository with at least one commit.</p>
+<p>Herald remembers your choice for each project. If the last session there had a worktree, <kbd>n</kbd> gives the next one a worktree too, and the sidebar shows <code>+ worktree n</code>.</p>
 <div class="note">
-<p><strong>Ending a session deletes its worktree and its branch.</strong> Pressing <kbd>x</kbd> does this at once, without asking, even if there are uncommitted changes or unmerged commits. Merge or push the work you want to keep first.</p>
+<p><strong>Ending a session deletes its worktree and its branch</strong>, including uncommitted changes and commits you have not merged or pushed. Herald asks first: <kbd>y</kbd> deletes them, any other key keeps the session.</p>
 </div>
-<p style="margin-top:16px">The option is available when the folder you started Herald from is in a git repository with at least one commit.</p>
 </section>
 
 <section id="quit">
 <h2>Quit and come back</h2>
-<p>Sessions run in tmux, so they carry on when you quit Herald or it crashes. Start <code>herald</code> again and it finds them. It also catches up on what happened while it was closed. Sessions do not survive a restart of the computer.</p>
-<p>You can also use the sessions without Herald:</p>
+<p>Sessions carry on when you quit Herald or it crashes. Start <code>herald</code> again and it finds them. It also catches up on what happened while it was closed.</p>
+<p>Restarting the computer ends all sessions. Their worktrees stay on disk.</p>
+<p>By default sessions run in tmux, so you can also open them without Herald:</p>
 <div class="copy"><pre><code>tmux attach -t herald</code></pre></div>
 <p>Press <kbd>Ctrl</kbd>+<kbd>B</kbd> then <kbd>n</kbd> for the next session, and <kbd>Ctrl</kbd>+<kbd>B</kbd> then <kbd>d</kbd> to leave them running and go back to your shell.</p>
 </section>
 
+<section id="native">
+<h2>Run without tmux</h2>
+<p>Herald can run sessions itself, each in a small background process. This is newer, so tmux is still the default. Sessions then fill the window, more keys reach Claude Code, and output appears as it arrives.</p>
+<p>To try it once:</p>
+<div class="copy"><pre><code>HERALD_BACKEND=native herald</code></pre></div>
+<p>To keep it on, add this to <a href="#configuration"><code>herald.toml</code></a>:</p>
+<div class="copy"><pre><code>[sessions]
+backend = "native"</code></pre></div>
+<p>The setting applies to new sessions. Sessions that already run in tmux stay in the list and keep working. After the computer restarts, Herald lists the sessions that were running without tmux as stopped. Ending one of those keeps its worktree.</p>
+</section>
+
 <section id="configuration">
-<h2>Change the keys</h2>
+<h2>Configuration</h2>
 <p>Put a <code>herald.toml</code> file in the folder you start Herald from. Herald reads it once, at start. Anything you leave out keeps its default.</p>
 <div class="copy"><pre><code>[keys.sidebar]
 quit = "Q"
@@ -184,13 +240,14 @@ return_to_sidebar = "ctrl+b"</code></pre></div>
 <table class="wrap">
   <thead><tr><th>Section</th><th>Actions</th></tr></thead>
   <tbody>
-    <tr><td><code>keys.sidebar</code></td><td><code>new_session</code>, <code>move_down</code>, <code>move_up</code>, <code>select_session</code>, <code>switch_to_main</code>, <code>dismiss</code>, <code>kill_session</code>, <code>quit</code>, <code>force_quit</code></td></tr>
-    <tr><td><code>keys.main_area</code></td><td><code>return_to_sidebar</code>, <code>scroll_up</code>, <code>scroll_down</code></td></tr>
+    <tr><td><code>keys.sidebar</code></td><td><code>new_session</code>, <code>new_session_in</code>, <code>move_down</code>, <code>move_up</code>, <code>select_session</code>, <code>switch_to_main</code>, <code>view_diff</code>, <code>dismiss</code>, <code>kill_session</code>, <code>quit</code>, <code>force_quit</code></td></tr>
+    <tr><td><code>keys.main_area</code></td><td><code>return_to_sidebar</code>, <code>insert_comments</code>, <code>scroll_up</code>, <code>scroll_down</code></td></tr>
     <tr><td><code>keys.dialog</code></td><td><code>next_field</code>, <code>submit</code>, <code>close</code></td></tr>
+    <tr><td><code>keys.diff</code></td><td><code>move_down</code>, <code>move_up</code>, <code>page_down</code>, <code>page_up</code>, <code>next_file</code>, <code>previous_file</code>, <code>first_line</code>, <code>last_line</code>, <code>switch_scope</code>, <code>comment</code>, <code>send_comments</code>, <code>publish</code>, <code>refresh</code>, <code>close</code></td></tr>
   </tbody>
 </table>
 <p>Write a key as a single character or one of <code>enter</code>, <code>esc</code>, <code>tab</code>, <code>space</code>, <code>backspace</code>, <code>delete</code>, <code>up</code>, <code>down</code>, <code>left</code>, <code>right</code>, <code>home</code>, <code>end</code>, <code>pageup</code> and <code>pagedown</code>. Add <code>ctrl+</code>, <code>shift+</code> or <code>alt+</code> in front. Single characters are case-sensitive.</p>
-<p>If Herald cannot read the file as TOML, it uses the default for every key. If only one key name is wrong, just that action keeps its default. Both leave a warning in the log.</p>
+<p>If Herald cannot read the file as TOML, it uses the default for every setting. If only one key name is wrong, just that action keeps its default. Both leave a warning in the log.</p>
 </section>
 
 <section id="files">
@@ -198,37 +255,33 @@ return_to_sidebar = "ctrl+b"</code></pre></div>
 <table class="wrap">
   <thead><tr><th>What</th><th>Where</th></tr></thead>
   <tbody>
-    <tr><td>Claude Code hooks</td><td><code>.claude/settings.local.json</code> in the session's folder. Your own settings and hooks in it are kept, and Herald's are removed when you end the session with <kbd>x</kbd>.</td></tr>
     <tr><td>Worktrees</td><td>macOS: <code>~/Library/Application Support/herald/worktrees/</code><br>Linux: <code>~/.local/share/herald/worktrees/</code></td></tr>
-    <tr><td>Logs</td><td>The <code>herald/logs/</code> folder beside the worktrees. They include each session's nickname, folder and first prompt.</td></tr>
-    <tr><td>Sockets and saved events</td><td>macOS: <code>$TMPDIR/herald-&lt;uid&gt;/</code><br>Linux: <code>$XDG_RUNTIME_DIR/herald/</code>, or <code>/tmp/herald-&lt;uid&gt;/</code> if that variable is not set<br>Only your user can read this folder.</td></tr>
+    <tr><td>Logs</td><td>The <code>herald/logs/</code> folder beside the worktrees</td></tr>
+    <tr><td>Recent projects</td><td><code>herald/projects.json</code> beside the worktrees</td></tr>
+    <tr><td>Session settings, sockets and saved events</td><td>macOS: <code>$TMPDIR/herald-&lt;uid&gt;/</code><br>Linux: <code>$XDG_RUNTIME_DIR/herald/</code>, or <code>/tmp/herald-&lt;uid&gt;/</code> if that variable is not set<br>Only your user can read this folder.</td></tr>
+    <tr><td>Sessions without tmux</td><td><code>~/.herald/run/</code>, including each session's name and first message</td></tr>
   </tbody>
 </table>
 </section>
 
 <section id="troubleshooting">
 <h2>Troubleshooting</h2>
-<p>Most problems leave a message in the newest log, which <code>latest.log</code> in the logs folder points to.</p>
+<p>Herald shows errors in the status bar at the bottom. More detail is in the newest log, which <code>latest.log</code> in the logs folder points to.</p>
 
-<h3>A new session does not appear</h3>
-<p>Herald shows no error when a session fails to start. Look in the log. Check that tmux is installed and that the directory exists.</p>
+<h3>A session stays on "ready"</h3>
+<p>That is normal until you send its first message. If it does not change after that, Herald is not getting updates from it. Check that <code>python3 --version</code> works.</p>
 
-<h3>The prompt was not entered</h3>
-<p>Herald types the prompt two seconds after it starts Claude Code. If Claude Code is still loading, or is asking you to sign in or trust the folder, the prompt can get lost. Answer the question, then type the prompt yourself.</p>
+<h3>A session keeps showing "stopped" or "error"</h3>
+<p>You dismissed it with <kbd>d</kbd>. It still works and still asks for your attention. The label is reset when you restart Herald.</p>
 
-<h3>A session stays on "starting"</h3>
-<p>Herald is not getting updates from it. Check that <code>python3 --version</code> works, and that no other session is using the same folder.</p>
+<h3>Herald will not push</h3>
+<p>It refuses to push to the main branch, and it needs a remote named <code>origin</code>. Start a session in a new worktree to get a branch of its own.</p>
 
-<h3>Sessions are missing after a restart</h3>
-<p>Herald needs a UTF-8 locale to find running sessions. Check with <code>locale</code>. If it does not say UTF-8, set one and start Herald again:</p>
-<div class="copy"><pre><code>export LC_ALL=en_US.UTF-8
-herald</code></pre></div>
-
-<h3 id="ctrl-keys">Ctrl+C types "C-c"</h3>
-<p>Herald does not pass Ctrl shortcuts on to Claude Code yet. They arrive as text. Press <kbd>Esc</kbd> to interrupt Claude Code, or <a href="#quit">attach with tmux</a> when you need a Ctrl shortcut.</p>
+<h3 id="missing-keys">Some keys do nothing in a session</h3>
+<p>In tmux, Herald does not pass on <kbd>Home</kbd>, <kbd>End</kbd>, <kbd>Delete</kbd>, function keys or <kbd>Alt</kbd> combinations. <a href="#native">Run without tmux</a> to use them.</p>
 
 <h3>A session does not fill the window</h3>
-<p>Sessions are 80 columns by 24 rows, whatever the size of your terminal.</p>
+<p>Sessions in tmux are 80 columns by 24 rows, whatever the size of your terminal. Sessions <a href="#native">without tmux</a> fill the window.</p>
 </section>
 </main>
 </div>
