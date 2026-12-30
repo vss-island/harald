@@ -238,13 +238,18 @@ impl<'a> Widget for Sidebar<'a> {
                     s
                 };
 
+                let indicator = format!("{indicator} ");
+                let label = format!("[{label}]");
+                let rest =
+                    indent.width() + active_marker.width() + indicator.width() + 1 + label.width();
+                let room = (list_area.width as usize).saturating_sub(rest);
                 let line = Line::from(vec![
                     Span::styled(indent, pad_style),
                     Span::styled(active_marker, marker_style),
-                    Span::styled(format!("{} ", indicator), indicator_style),
-                    Span::styled(&session.nickname, name_style),
+                    Span::styled(indicator, indicator_style),
+                    Span::styled(shorten(&session.nickname, room), name_style),
                     Span::styled(" ", pad_style),
-                    Span::styled(format!("[{}]", label), label_style),
+                    Span::styled(label, label_style),
                 ]);
 
                 ListItem::new(line)
@@ -269,21 +274,27 @@ impl Sidebar<'_> {
     }
 }
 
+/// The text without control characters, which folder names may hold, and cut off
+/// to be at most `room` columns wide.
+fn shorten(text: &str, room: usize) -> String {
+    let mut text: String = text.chars().filter(|c| !c.is_control()).collect();
+    if text.width() <= room {
+        return text;
+    }
+    // Measured as a whole: some characters change the width of others.
+    while text.width() + 1 > room {
+        if text.pop().is_none() {
+            return text;
+        }
+    }
+    text + "…"
+}
+
 /// A line with a label on the left and something short on the right. A long
 /// label is cut off.
 fn spread(label: &str, style: Style, end: &str, width: u16) -> Line<'static> {
-    // Folder names may hold control characters.
-    let label: String = label.chars().filter(|c| !c.is_control()).collect();
     let room = (width as usize).saturating_sub(end.width() + 3);
-    let mut shown = String::new();
-    for c in label.chars() {
-        shown.push(c);
-        // Not the sum of the characters: some change the width of others.
-        if shown.width() > room {
-            shown.pop();
-            break;
-        }
-    }
+    let shown = shorten(label, room);
     let gap = " ".repeat(room - shown.width() + 1);
     Line::from(vec![
         Span::raw(" "),
@@ -394,6 +405,20 @@ mod tests {
         // Scrolled so that the last session is in sight.
         assert_eq!(click(4, 7, 4), Some(SidebarTarget::Session(4)));
         assert_eq!(click(4, 7, 2), Some(SidebarTarget::Group(1)));
+    }
+
+    #[test]
+    fn long_names_leave_room_for_the_status() {
+        let s = attention_session("s1", "write-the-checkout-page-again", AttentionReason::PermissionPrompt {
+            tool_name: "Bash".into(),
+            tool_use_id: None,
+        });
+        let sessions: Vec<&Session> = vec![&s];
+        for width in 20..60 {
+            let output = render_to_string(Sidebar::new(&sessions, None, 0, true), width, 5);
+            assert!(output.contains("[needs input]"), "{output}");
+            assert_eq!(output.contains("write-the-checkout-page-again"), width >= 48, "{output}");
+        }
     }
 
     #[test]
