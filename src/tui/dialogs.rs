@@ -367,7 +367,7 @@ fn render_text_field(
             let visible_before: String = before_chars[scroll..cursor_pos].iter().collect();
             let visible_before_width = visible_before.chars().count();
 
-            buf.set_string(input_x, input_y, format!(" {}", &visible_before), val_style);
+            buf.set_string(input_x, input_y, format!(" {}", visible_before), val_style);
             let cursor_x = input_x + 1 + visible_before_width as u16;
             let cursor_ch = at.unwrap_or(' ');
             buf.set_string(cursor_x, input_y, cursor_ch.to_string(), cursor_style);
@@ -380,7 +380,7 @@ fn render_text_field(
             }
         } else {
             let visible: String = input.text.chars().take(field_width).collect();
-            buf.set_string(input_x, input_y, format!(" {}", &visible), val_style);
+            buf.set_string(input_x, input_y, format!(" {}", visible), val_style);
         }
     }
 

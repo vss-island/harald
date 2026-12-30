@@ -27,11 +27,14 @@ impl Provider for ClaudeCodeProvider {
         "claude-code"
     }
 
-    fn launch_command(&self, working_dir: &Path, _prompt: &str) -> Result<LaunchCommand> {
+    fn launch_command(&self, working_dir: &Path, prompt: &str) -> Result<LaunchCommand> {
         let wd_escaped = shell_escape(working_dir.display().to_string());
         let command = format!("cd {} && claude", wd_escaped);
         Ok(LaunchCommand {
             command,
+            program: "claude".to_string(),
+            // `--` keeps a prompt that starts with a dash from being read as an option.
+            args: vec!["--".to_string(), prompt.to_string()],
             prompt_delivery: PromptDelivery::TypeAfterDelay { delay_secs: 2 },
         })
     }
@@ -443,6 +446,8 @@ mod tests {
             .unwrap();
         assert!(cmd.command.contains("cd '/home/user/project' && claude"));
         assert!(!cmd.command.contains("--worktree"));
+        assert_eq!(cmd.program, "claude");
+        assert_eq!(cmd.args, ["--", "fix tests"]);
         assert!(matches!(
             cmd.prompt_delivery,
             PromptDelivery::TypeAfterDelay { delay_secs: 2 }

@@ -1,0 +1,130 @@
+//! On-disk description of a hosted session, and where it lives.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+
+/// Everything the host needs to start a session, and everything Herald needs
+/// to show it again after a restart.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostSpec {
+    pub session_id: String,
+    pub nickname: String,
+    pub prompt: String,
+    pub provider_id: String,
+    pub working_dir: PathBuf,
+    pub worktree_path: Option<PathBuf>,
+    pub program: String,
+    pub args: Vec<String>,
+    /// Directory the program starts in.
+    pub cwd: PathBuf,
+    pub cols: u16,
+    pub rows: u16,
+    /// Seconds since the Unix epoch.
+    pub created_at: u64,
+}
+
+impl HostSpec {
+    pub fn now_epoch() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+    }
+
+    /// `created_at` as an `Instant`, for showing the session's age.
+    pub fn created_instant(&self) -> Instant {
+        let age = Duration::from_secs(Self::now_epoch().saturating_sub(self.created_at));
+        Instant::now().checked_sub(age).unwrap_or_else(Instant::now)
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .context("creating session file")?;
+        file.write_all(&serde_json::to_vec_pretty(self)?)
+            .context("writing session file")
+    }
+
+    pub fn load(path: &Path) -> Result<Self> {
+        let bytes = std::fs::read(path).context("reading session file")?;
+        serde_json::from_slice(&bytes).context("parsing session file")
+    }
+}
+
+/// Paths belonging to one hosted session.
+#[derive(Debug, Clone)]
+pub struct HostPaths {
+    pub spec: PathBuf,
+    pub socket: PathBuf,
+    pub log: PathBuf,
+}
+
+impl HostPaths {
+    pub fn new(dir: &Path, session_id: &str) -> Self {
+        // Unix socket paths are limited to about 104 bytes on macOS, so use a
+        // shortened id. 16 hex digits of a random UUID do not collide.
+        let short: String = session_id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .take(16)
+            .collect();
+        Self::from_spec(&dir.join(format!("{short}.json")))
+    }
+
+    pub fn from_spec(spec: &Path) -> Self {
+        Self {
+            spec: spec.to_path_buf(),
+            socket: spec.with_extension("sock"),
+            log: spec.with_extension("log"),
+        }
+    }
+
+    pub fn remove(&self) {
+        for path in [&self.socket, &self.spec, &self.log] {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// Directory for hosted sessions: `$HERALD_STATE_DIR`, or `~/.herald/run`.
+///
+/// This is not the runtime directory, because macOS clears old files out of
+/// `$TMPDIR` and a long-running session would become unreachable.
+pub fn state_dir() -> Result<PathBuf> {
+    if let Some(dir) = std::env::var_os("HERALD_STATE_DIR").filter(|d| !d.is_empty()) {
+        return Ok(PathBuf::from(dir));
+    }
+    Ok(dirs::home_dir()
+        .context("no home directory for Herald's session files")?
+        .join(".herald")
+        .join("run"))
+}
+
+/// Specs of every session in `dir`, oldest first. Unreadable files are skipped.
+pub fn list(dir: &Path) -> Vec<(HostPaths, HostSpec)> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut found: Vec<_> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "json"))
+        .filter_map(|p| match HostSpec::load(&p) {
+            Ok(spec) => Some((HostPaths::from_spec(&p), spec)),
+            Err(e) => {
+                tracing::warn!(path = %p.display(), "skipping session file: {:#}", e);
+                None
+            }
+        })
+        .collect();
+    found.sort_by_key(|(_, s)| s.created_at);
+    found
+}

@@ -11,6 +11,40 @@ pub struct ConfigFile {
     pub keys: KeysSection,
     #[serde(default)]
     pub providers: ProvidersConfig,
+    #[serde(default)]
+    pub sessions: SessionsConfig,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct SessionsConfig {
+    #[serde(default)]
+    pub backend: BackendKind,
+}
+
+/// What runs new sessions.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BackendKind {
+    #[default]
+    Tmux,
+    /// A background Herald process per session, without tmux.
+    Native,
+}
+
+impl BackendKind {
+    /// Apply the `HERALD_BACKEND` environment variable, which wins over the
+    /// config file.
+    pub fn with_override(self, value: Option<&str>) -> Self {
+        match value {
+            Some("native") => Self::Native,
+            Some("tmux") => Self::Tmux,
+            None | Some("") => self,
+            Some(other) => {
+                tracing::warn!("unknown HERALD_BACKEND '{}', ignoring it", other);
+                self
+            }
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -285,23 +319,23 @@ fn resolve(field: Option<OneOrMany>, defaults: Vec<KeyEvent>) -> Vec<KeyEvent> {
 }
 
 /// Load full configuration from a TOML file, falling back to defaults.
-pub fn load_config(path: &Path) -> (KeyBindings, ProvidersConfig) {
+pub fn load_config(path: &Path) -> (KeyBindings, ProvidersConfig, SessionsConfig) {
     let content = match std::fs::read_to_string(path) {
         Ok(c) => c,
-        Err(_) => return (KeyBindings::default(), ProvidersConfig::default()),
+        Err(_) => return Default::default(),
     };
 
     let config: ConfigFile = match toml::from_str(&content) {
         Ok(c) => c,
         Err(e) => {
             tracing::warn!("failed to parse {}: {}", path.display(), e);
-            return (KeyBindings::default(), ProvidersConfig::default());
+            return Default::default();
         }
     };
 
     let providers = config.providers;
     let keybindings = resolve_keybindings(config.keys);
-    (keybindings, providers)
+    (keybindings, providers, config.sessions)
 }
 
 /// Load keybindings from a TOML file, falling back to defaults.
@@ -567,5 +601,18 @@ mod tests {
         std::fs::write(&path, "this is not valid toml {{{{").unwrap();
         let kb = load(&path);
         assert_eq!(kb.sidebar.quit[0].code, KeyCode::Char('q'));
+    }
+
+    #[test]
+    fn backend_defaults_to_tmux_and_can_be_changed() {
+        let parse = |s: &str| toml::from_str::<ConfigFile>(s).unwrap().sessions.backend;
+        assert_eq!(parse(""), BackendKind::Tmux);
+        assert_eq!(parse("[sessions]\nbackend = \"native\""), BackendKind::Native);
+
+        let tmux = BackendKind::Tmux;
+        assert_eq!(tmux.with_override(None), BackendKind::Tmux);
+        assert_eq!(tmux.with_override(Some("native")), BackendKind::Native);
+        assert_eq!(BackendKind::Native.with_override(Some("tmux")), BackendKind::Tmux);
+        assert_eq!(BackendKind::Native.with_override(Some("typo")), BackendKind::Native);
     }
 }

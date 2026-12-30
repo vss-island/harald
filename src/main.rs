@@ -1,6 +1,7 @@
 mod app;
 mod config;
 mod events;
+mod host;
 mod input;
 mod provider;
 mod session;
@@ -12,7 +13,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use crossterm::event::{self, EnableMouseCapture, DisableMouseCapture, Event, KeyEvent, MouseEvent};
+use crossterm::event::{self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event, KeyEvent, MouseEvent};
 use crossterm::terminal::{self, EnterAlternateScreen, LeaveAlternateScreen};
 use crossterm::execute;
 use ratatui::prelude::*;
@@ -31,6 +32,11 @@ enum AppEvent {
     Key(KeyEvent),
     Mouse(MouseEvent),
     Hook(HookEvent),
+    Paste(String),
+    /// The terminal changed size.
+    Resize,
+    /// A session Herald hosts itself has new output or has ended.
+    Session(session::model::SessionId),
 }
 
 /// Get the current user's UID.
@@ -51,7 +57,7 @@ fn runtime_dir() -> PathBuf {
 }
 
 /// Ensure runtime directory exists with correct permissions.
-fn ensure_runtime_dir(dir: &Path) -> Result<()> {
+pub(crate) fn ensure_runtime_dir(dir: &Path) -> Result<()> {
     if !dir.exists() {
         std::fs::create_dir_all(dir).context("creating runtime directory")?;
         #[cfg(unix)]
@@ -119,6 +125,12 @@ fn spawn_keyboard_reader(tx: mpsc::UnboundedSender<AppEvent>) {
                 match event::read() {
                     Ok(Event::Key(key)) if tx.send(AppEvent::Key(key)).is_err() => break,
                     Ok(Event::Mouse(mouse)) if tx.send(AppEvent::Mouse(mouse)).is_err() => break,
+                    Ok(Event::Paste(text)) => {
+                        if tx.send(AppEvent::Paste(text)).is_err() {
+                            break;
+                        }
+                    }
+                    Ok(Event::Resize(..)) if tx.send(AppEvent::Resize).is_err() => break,
                     _ => {}
                 }
             }
@@ -173,8 +185,18 @@ pub(crate) fn spawn_hook_listener(
     });
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|a| a == host::HOST_SUBCOMMAND) {
+        let spec = args.next().context("missing session file")?;
+        return host::server::run(Path::new(&spec));
+    }
+    tokio::runtime::Runtime::new()
+        .context("starting async runtime")?
+        .block_on(run_tui())
+}
+
+async fn run_tui() -> Result<()> {
     // Initialize logging to per-run timestamped file
     let log_dir = dirs::data_dir()
         .unwrap_or_else(|| PathBuf::from("."))
@@ -216,7 +238,7 @@ async fn main() -> Result<()> {
     // Setup terminal
     terminal::enable_raw_mode()?;
     let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
+    execute!(stdout, EnterAlternateScreen, EnableMouseCapture, EnableBracketedPaste)?;
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
@@ -224,7 +246,7 @@ async fn main() -> Result<()> {
     let config_path = std::env::current_dir()
         .unwrap_or_default()
         .join("herald.toml");
-    let (keybindings, providers_config) = config::load_config(&config_path);
+    let (keybindings, providers_config, sessions_config) = config::load_config(&config_path);
 
     let mut registry = ProviderRegistry::new();
     registry.register(Box::new(ClaudeCodeProvider));
@@ -237,14 +259,39 @@ async fn main() -> Result<()> {
 
     let mut app = App::new(rt_dir.clone(), size.height, keybindings, registry);
 
-    // Try to discover existing sessions
-    match app.session_manager.ensure_tmux_session().await {
+    let (final_tx, final_rx) = mpsc::unbounded_channel::<AppEvent>();
+    let backend = sessions_config
+        .backend
+        .with_override(std::env::var("HERALD_BACKEND").ok().as_deref());
+    tracing::info!(?backend, "session backend");
+    let session_tx = final_tx.clone();
+    app.session_manager.configure(
+        backend,
+        Arc::new(move |id| {
+            let _ = session_tx.send(AppEvent::Session(id));
+        }),
+    );
+    app.set_terminal_size(Rect::new(0, 0, size.width, size.height));
+
+    // Reconnect to sessions Herald hosts itself
+    match app.session_manager.discover_hosted().await {
+        Ok(discovered) => app.active_session_id = discovered.first().cloned(),
+        Err(e) => tracing::warn!("could not look for running sessions: {:#}", e),
+    }
+
+    // Try to discover existing tmux sessions, whichever backend is chosen, so
+    // that changing it does not hide them
+    let tmux_ready = match backend {
+        config::BackendKind::Tmux => app.session_manager.ensure_tmux_session().await,
+        config::BackendKind::Native => Ok(()),
+    };
+    match tmux_ready {
         Ok(()) => {
             if let Ok(discovered) = app.session_manager.discover_existing().await {
                 for sid in &discovered {
                     tracing::info!(session_id = %sid, "discovered existing session");
                 }
-                if !discovered.is_empty() {
+                if !discovered.is_empty() && app.active_session_id.is_none() {
                     app.active_session_id = Some(discovered[0].clone());
                 }
             }
@@ -253,9 +300,6 @@ async fn main() -> Result<()> {
             tracing::warn!("tmux not available: {}", e);
         }
     }
-
-    // Create the receiver for app — replace the dummy one
-    let (final_tx, final_rx) = mpsc::unbounded_channel::<AppEvent>();
 
     // Re-create keyboard reader and hook listeners with the final channel
     // (The original event_tx was used for discovery; now wire up the real one)
@@ -273,7 +317,7 @@ async fn main() -> Result<()> {
 
     // Restore terminal
     terminal::disable_raw_mode()?;
-    execute!(terminal.backend_mut(), DisableMouseCapture, LeaveAlternateScreen)?;
+    execute!(terminal.backend_mut(), DisableBracketedPaste, DisableMouseCapture, LeaveAlternateScreen)?;
     terminal.show_cursor()?;
 
     result
@@ -283,21 +327,47 @@ async fn run_loop(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     app: &mut App,
 ) -> Result<()> {
-    let mut tick_interval = tokio::time::interval(std::time::Duration::from_millis(150));
+    // tmux panes have to be polled. Hosted sessions report their own changes,
+    // so they only need a slow tick for the session ages.
+    const TMUX_TICK: std::time::Duration = std::time::Duration::from_millis(150);
+    const IDLE_TICK: std::time::Duration = std::time::Duration::from_secs(1);
+    // Output that arrives faster than this is drawn together.
+    const MIN_FRAME: std::time::Duration = std::time::Duration::from_millis(8);
+    let mut last_draw = std::time::Instant::now();
+    // Only draws caused by output count here, so the draw for a key press does
+    // not hold back its echo.
+    let mut last_output_draw: Option<std::time::Instant> = None;
+    let mut output_pending = false;
+    let mut draw_at = Some(last_draw);
     // Periodically drain buffer files as a fallback (every 2 seconds)
     let mut drain_interval = tokio::time::interval(std::time::Duration::from_secs(2));
 
     loop {
-        // Always refresh the active pane content before rendering
-        app.refresh_active_terminal().await;
+        let now = std::time::Instant::now();
+        if draw_at.is_some_and(|at| at <= now) {
+            // Always refresh the active tmux pane content before rendering
+            app.refresh_active_terminal().await;
 
-        // Render
-        terminal.draw(|frame| {
-            app.render(frame.area(), frame.buffer_mut());
-        })?;
+            // Render
+            terminal.draw(|frame| {
+                app.set_terminal_size(frame.area());
+                app.render(frame.area(), frame.buffer_mut());
+                if let Some(position) = app.cursor_position() {
+                    frame.set_cursor_position(position);
+                }
+            })?;
+            last_draw = std::time::Instant::now();
+            draw_at = None;
+            if std::mem::take(&mut output_pending) {
+                last_output_draw = Some(last_draw);
+            }
+        }
 
         // Process pending async actions
-        app.process_pending_kill().await;
+        if app.pending_kill.is_some() {
+            app.process_pending_kill().await;
+            draw_at = Some(std::time::Instant::now());
+        }
 
         if app.should_quit {
             break;
@@ -310,6 +380,12 @@ async fn run_loop(
             .map(|d| d.saturating_duration_since(std::time::Instant::now()))
             .unwrap_or(std::time::Duration::from_secs(86400));
         let has_batch = !app.key_batcher.is_empty();
+        let tick = match app.active_session_id {
+            Some(_) if app.active_hosted().is_none() => TMUX_TICK,
+            _ => IDLE_TICK,
+        };
+        let next_draw = draw_at.unwrap_or(last_draw + tick);
+        let mut redraw = true;
 
         // Wait for the next event from any source
         tokio::select! {
@@ -324,18 +400,33 @@ async fn run_loop(
                     Some(AppEvent::Hook(hook_event)) => {
                         app.handle_hook_event(hook_event);
                     }
+                    Some(AppEvent::Paste(text)) => app.handle_paste(&text),
+                    Some(AppEvent::Resize) => {}
+                    Some(AppEvent::Session(id)) => {
+                        redraw = app.handle_session_update(&id);
+                        output_pending |= redraw;
+                    }
                     None => break,
                 }
             }
             _ = tokio::time::sleep(batch_delay), if has_batch => {
                 app.flush_key_batch();
             }
-            _ = tick_interval.tick() => {
-                // Just triggers a re-render cycle
+            _ = tokio::time::sleep_until(next_draw.into()) => {
+                draw_at = Some(next_draw);
+                redraw = false;
             }
             _ = drain_interval.tick() => {
                 app.drain_all_buffers().await;
             }
+        }
+        if redraw {
+            let now = std::time::Instant::now();
+            let at = match last_output_draw {
+                Some(last) if output_pending => now.max(last + MIN_FRAME),
+                _ => now,
+            };
+            draw_at = Some(draw_at.map_or(at, |planned| planned.min(at)));
         }
     }
     Ok(())
