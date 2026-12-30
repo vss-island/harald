@@ -16,7 +16,6 @@ use tokio::process::Command;
 use super::load::{branch_base, list_new_files, Scratch, ADD_NAMES};
 
 const HOOK_SETTINGS: &str = ":(glob)**/.claude/settings.local.json";
-const WITHOUT_HOOK_SETTINGS: &str = super::load::HOOK_SETTINGS;
 /// How long a stopped command gets to clean up after itself.
 const STOP_GRACE: Duration = Duration::from_secs(3);
 
@@ -351,9 +350,12 @@ async fn stage(root: &Path, index: Option<&Path>) -> Result<usize> {
         }
         cmd
     };
-    run(git().args(["add", "--update", "--", ".", WITHOUT_HOOK_SETTINGS])).await?;
-    // The session may have added Herald's hooks itself.
-    if !run(git().args(["ls-files", "--", HOOK_SETTINGS])).await?.is_empty() {
+    // Leave Herald's hooks as the last commit has them, even if the session
+    // staged them. git fails on a pattern that matches nothing.
+    let list_hooks = || async { run(git().args(["ls-files", "--", HOOK_SETTINGS])).await };
+    let had_hooks = !list_hooks().await?.is_empty();
+    run(git().args(["add", "--update"])).await?;
+    if had_hooks || !list_hooks().await?.is_empty() {
         run(git().args(["reset", "--quiet", "--", HOOK_SETTINGS])).await?;
     }
     let new_files = list_new_files(root, index).await?;
@@ -468,6 +470,30 @@ mod tests {
         );
         go(dir.path(), "t", Step::Commit).await.unwrap();
         assert_eq!(sh(dir.path(), "git show --name-only --format="), "a\n");
+    }
+
+    #[tokio::test]
+    async fn first_files_of_a_repository_without_any() {
+        let dir = tempfile::tempdir().unwrap();
+        sh(
+            dir.path(),
+            "git init -q; git config user.email t@example.com; git config user.name t
+             git commit -q --allow-empty -m empty; echo a > a",
+        );
+        go(dir.path(), "t", Step::Commit).await.unwrap();
+        assert_eq!(sh(dir.path(), "git show --name-only --format="), "a\n");
+    }
+
+    #[tokio::test]
+    async fn committed_hook_settings_stay_as_they_are() {
+        let dir = repo();
+        sh(dir.path(), "mkdir .claude; echo 1 > .claude/settings.local.json; git add -f .claude");
+        sh(dir.path(), "git commit -qm settings; echo 2 >> a.txt");
+        for change in ["echo 2 > .claude/settings.local.json", "rm .claude/settings.local.json"] {
+            sh(dir.path(), change);
+            let plan = prepare(dir.path(), "t", Step::Commit).await.unwrap();
+            assert_eq!(plan.files, ["M a.txt"], "{change}");
+        }
     }
 
     #[tokio::test]
