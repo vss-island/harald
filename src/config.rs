@@ -84,6 +84,7 @@ pub struct SidebarSection {
 #[derive(Debug, Default, Deserialize)]
 pub struct MainAreaSection {
     pub return_to_sidebar: Option<OneOrMany>,
+    pub new_session: Option<OneOrMany>,
     pub insert_comments: Option<OneOrMany>,
     pub scroll_up: Option<OneOrMany>,
     pub scroll_down: Option<OneOrMany>,
@@ -160,6 +161,7 @@ pub struct SidebarKeys {
 #[derive(Debug, Clone)]
 pub struct MainAreaKeys {
     pub return_to_sidebar: Vec<KeyEvent>,
+    pub new_session: Vec<KeyEvent>,
     /// Only taken from the session while there are comments for it.
     pub insert_comments: Vec<KeyEvent>,
     pub scroll_up: Vec<KeyEvent>,
@@ -227,6 +229,8 @@ impl Default for MainAreaKeys {
                 KeyCode::Char('g'),
                 KeyModifiers::CONTROL,
             )],
+            // Claude Code leaves this one unused.
+            new_session: vec![KeyEvent::new(KeyCode::Char('\\'), KeyModifiers::CONTROL)],
             insert_comments: vec![KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL)],
             scroll_up: vec![
                 KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE),
@@ -356,7 +360,24 @@ pub fn format_key(key: &KeyEvent) -> String {
 pub fn key_matches(key: &KeyEvent, bindings: &[KeyEvent]) -> bool {
     bindings
         .iter()
-        .any(|b| b.code == key.code && key.modifiers.contains(b.modifiers))
+        .any(|b| key_code(b) == key_code(key) && key.modifiers.contains(b.modifiers))
+}
+
+/// Terminals send the same byte for Ctrl+\ and Ctrl+4, and so on up to 7, and
+/// crossterm reports the digit.
+fn key_code(key: &KeyEvent) -> KeyCode {
+    match key.code {
+        KeyCode::Char(c) if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            KeyCode::Char(match c {
+                '\\' => '4',
+                ']' => '5',
+                '^' => '6',
+                '_' => '7',
+                c => c,
+            })
+        }
+        code => code,
+    }
 }
 
 // ── Config loading ──────────────────────────────────────────────────
@@ -442,6 +463,7 @@ fn resolve_keybindings(keys: KeysSection) -> KeyBindings {
                 ma.return_to_sidebar,
                 defaults.main_area.return_to_sidebar,
             ),
+            new_session: resolve(ma.new_session, defaults.main_area.new_session),
             insert_comments: resolve(
                 ma.insert_comments,
                 defaults.main_area.insert_comments,
@@ -709,5 +731,14 @@ mod tests {
         assert_eq!(tmux.with_override(Some("native")), BackendKind::Native);
         assert_eq!(BackendKind::Native.with_override(Some("tmux")), BackendKind::Tmux);
         assert_eq!(BackendKind::Native.with_override(Some("typo")), BackendKind::Native);
+    }
+
+    #[test]
+    fn ctrl_backslash_matches_what_terminals_send() {
+        let sent = KeyEvent::new(KeyCode::Char('4'), KeyModifiers::CONTROL);
+        assert!(key_matches(&sent, &MainAreaKeys::default().new_session));
+        assert!(key_matches(&sent, &[parse_key("ctrl+\\").unwrap()]));
+        assert!(!key_matches(&KeyEvent::from(KeyCode::Char('4')), &MainAreaKeys::default().new_session));
+        assert!(!key_matches(&KeyEvent::from(KeyCode::Char('4')), &[parse_key("\\").unwrap()]));
     }
 }
