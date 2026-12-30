@@ -201,7 +201,7 @@ impl App {
     }
 
     /// Process a hook event from a provider session.
-    pub fn handle_hook_event(&mut self, event: HookEvent) {
+    pub fn handle_hook_event(&mut self, mut event: HookEvent) {
         let session_id = event.session_id.clone();
 
         // Ignore events from sessions we don't manage (stale buffer events),
@@ -216,8 +216,19 @@ impl App {
             tool = ?event.tool_name,
             "hook event received"
         );
-        if event.is_waiting_reminder() {
+        if event.is_idle_reminder() {
             return;
+        }
+        if event.asks_for_input() {
+            // Only news if the session seemed to be working. Otherwise it is a
+            // reminder, perhaps of a prompt the user has dismissed.
+            let status = self.session_manager.get(&session_id).map(|s| &s.status);
+            let working =
+                matches!(status, Some(SessionStatus::Starting | SessionStatus::Running { .. }));
+            if !working || self.attention_queue.get(&session_id).is_some() {
+                return;
+            }
+            event.hook_event_name = HookEventName::PermissionRequest;
         }
         let changed = self.attention_queue.process_event(&event);
 
@@ -1742,5 +1753,41 @@ mod tests {
 
         app.handle_hook_event(make_hook("s1", HookEventName::Notification));
         assert!(app.attention_queue.is_empty());
+    }
+
+    #[test]
+    fn prompts_announced_only_by_a_notification_ask_for_attention() {
+        for (kind, asks) in [
+            ("permission_prompt", true),
+            ("elicitation_dialog", true),
+            ("elicitation_url_dialog", true),
+            ("agent_needs_input", true),
+            ("idle_prompt", false),
+            ("auth_success", false),
+        ] {
+            let mut app = make_app();
+            add_fake_session(&mut app, "s1");
+            app.handle_hook_event(make_hook("s1", HookEventName::PreToolUse));
+            let mut event = make_hook("s1", HookEventName::Notification);
+            event.tool_name = None;
+            event.notification_type = Some(kind.into());
+            app.handle_hook_event(event);
+            assert_eq!(app.attention_queue.len(), asks as usize, "{kind}");
+            assert_eq!(render_app(&app).contains("needs input"), asks, "{kind}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_dismissed_prompt_stays_dismissed() {
+        let mut app = make_app();
+        add_fake_session(&mut app, "s1");
+        app.handle_hook_event(make_hook("s1", HookEventName::PermissionRequest));
+        app.focus = Focus::Sidebar;
+        app.handle_key(KeyEvent::from(KeyCode::Char('d'))).await;
+        assert!(!render_app(&app).contains("needs input"));
+        let mut reminder = make_hook("s1", HookEventName::Notification);
+        reminder.notification_type = Some("permission_prompt".into());
+        app.handle_hook_event(reminder);
+        assert!(!render_app(&app).contains("needs input"));
     }
 }
