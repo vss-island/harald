@@ -242,7 +242,7 @@ impl SessionManager {
             let rt_dir = self.runtime_dir.clone();
             let sid = session_id.to_string();
             for ext in SESSION_FILE_EXTENSIONS {
-                let _ = tokio::fs::remove_file(rt_dir.join(format!("{}.{}", &sid, ext))).await;
+                let _ = tokio::fs::remove_file(rt_dir.join(format!("{}.{}", sid, ext))).await;
             }
 
             // Clean up worktree if session had one. Awaited (not detached) so
