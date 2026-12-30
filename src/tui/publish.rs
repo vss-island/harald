@@ -8,7 +8,7 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph, Widget, Wrap};
 use tokio::task::AbortHandle;
 
 use super::dialogs::TextInput;
-use crate::diff::publish::{Log, Plan, Step};
+use crate::diff::publish::{stopped, Log, Plan, Step};
 use crate::session::model::SessionId;
 
 const STEPS: [(Step, &str); 3] = [
@@ -61,8 +61,7 @@ impl PublishDialog {
     pub fn stop(&mut self) {
         let Progress::Working(handle, log) = &self.progress else { return };
         handle.abort();
-        let done = log.lock().unwrap().join("\n");
-        self.progress = Progress::Done(Err(format!("{done}\nStopped").trim().to_string()));
+        self.progress = Progress::Done(Err(stopped(log)));
     }
 
     pub fn previous_step(&mut self) {
