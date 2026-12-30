@@ -1,6 +1,5 @@
 ---
 source: src/tui/publish.rs
-assertion_line: 229
 expression: "draw(&dialog, 60, 16)"
 ---
 ┌ Publish Changes ─────────────────────────────────────────┐
