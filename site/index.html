@@ -99,7 +99,7 @@ herald</code></pre></div></li>
   <tbody>
     <tr><td><span class="st dim">○ ready</span></td><td>The session is waiting for its first message, or Herald has just found it again and has no news from it yet.</td></tr>
     <tr><td><span class="st run">◐ running</span></td><td>Claude Code is working.</td></tr>
-    <tr><td><span class="st red">● needs input</span></td><td>Claude Code is asking for permission to use a tool.</td></tr>
+    <tr><td><span class="st red">● needs input</span></td><td>Claude Code is waiting for your input, such as permission to use a tool or an answer to a question.</td></tr>
     <tr><td><span class="st red">● error</span></td><td>A tool call failed. Claude Code may carry on by itself, and the status then goes back to running.</td></tr>
     <tr><td><span class="st green">✓ done</span></td><td>Claude Code has finished its turn and is waiting for you.</td></tr>
     <tr><td><span class="st green">✓ stopped</span></td><td>You dismissed a finished turn, or the session has ended.</td></tr>
@@ -114,7 +114,7 @@ herald</code></pre></div></li>
 <p>When you are in the sidebar and have not pressed a key for three seconds, Herald opens the session that needs you most and puts you in it. The order is:</p>
 <ol>
   <li>Failed tool calls</li>
-  <li>Permission prompts</li>
+  <li>Permission prompts and other requests for input</li>
   <li>Finished turns</li>
 </ol>
 <p>Within each group, the one that has waited longest comes first. Herald never switches while you are in a session, looking at changes or filling in a form.</p>
