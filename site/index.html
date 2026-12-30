@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Herald documentation</title>
+<meta name="description" content="How to install and use Herald, a terminal app that runs many Claude Code sessions and brings up the one that needs you.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%236495ed'/%3E%3Ccircle cx='16' cy='16' r='7' fill='%23c62626'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="hero">
+  <div class="top"><span>Herald</span><a href="https://github.com/vss-island/herald">GitHub</a></div>
+  <div class="intro">
+    <h1>Run many Claude Code sessions in one terminal</h1>
+    <p>Herald lists all your sessions and brings up the one that needs you: a failed tool call, a permission prompt or a finished turn.</p>
+  </div>
+  <figure>
+    <div class="screen">
+      <div class="pane"><b>fix-auth — …/demo/api — 19s — "Fix the login redirect"</b>
+<pre><span class="d">&gt; Fix the login redirect</span>
+
+<span class="g">●</span> <strong>Read</strong>(src/login.ts)
+  <span class="d">⎿  Read 84 lines</span>
+
+<span class="g">●</span> The redirect drops the <span class="c">next</span> parameter when the session has expired. I'll keep it through sign-in.
+
+<span class="g">●</span> <strong>Bash</strong>(npm test -- login)
+
+ Do you want to proceed?
+ <span class="c">❯ 1. Yes</span>
+   2. No</pre></div>
+      <div class="pane list"><b>Sessions (3)</b>
+        <div class="b">&nbsp;◐ add-tests [running]</div>
+        <div class="on r"><span class="c">▸</span>● fix-auth [needs input]</div>
+        <div class="g">&nbsp;✓ docs-copy [done]</div>
+      </div>
+      <div class="bar"><b>herald</b><span class="c">TERMINAL</span> | 3 sessions | <strong class="r">2 need attention</strong> | q:quit n:new x:kill C-g:sidebar</div>
+    </div>
+    <figcaption>An example: Herald has switched to <strong>fix-auth</strong>, which is waiting for permission.</figcaption>
+  </figure>
+</header>
+
+<div class="guide">
+<nav aria-label="Sections">
+  <a href="#install">Install</a>
+  <a href="#first-session">First session</a>
+  <a href="#statuses">Statuses</a>
+  <a href="#attention">Auto-switch</a>
+  <a href="#keys">Keys</a>
+  <a href="#worktrees">Worktrees</a>
+  <a href="#quit">Quit and return</a>
+  <a href="#configuration">Configuration</a>
+  <a href="#files">Files</a>
+  <a href="#troubleshooting">Troubleshooting</a>
+</nav>
+
+<main>
+<section id="install">
+<h2>Install</h2>
+<p>Herald runs on macOS and Linux and is built from source. You need:</p>
+<ul>
+  <li><strong>tmux 3.0 or later.</strong> <code>brew install tmux</code> on macOS, <code>sudo apt install tmux</code> on Debian or Ubuntu.</li>
+  <li><strong>Claude Code</strong>, signed in, with <code>claude</code> on your PATH.</li>
+  <li><strong>Python 3.</strong> Claude Code uses it to tell Herald what each session is doing.</li>
+  <li><strong>Rust 1.92 or later</strong>, to build Herald.</li>
+</ul>
+<div class="copy"><pre><code>cargo install --git https://github.com/vss-island/herald</code></pre></div>
+<p>Run the same command again to update. To work from a copy of the code instead, clone the repository and run <code>cargo install --path .</code> inside it.</p>
+</section>
+
+<section id="first-session">
+<h2>Start your first session</h2>
+<ol>
+  <li>Go to your project and start Herald.
+    <div class="copy"><pre><code>cd ~/code/my-project
+herald</code></pre></div></li>
+  <li>Press <kbd>n</kbd> to open the new session form.</li>
+  <li>Type a nickname, such as <code>fix-auth</code>, and press <kbd>Enter</kbd> to move to the next field.</li>
+  <li>Check the directory. It starts as the folder you ran Herald from, and <kbd>Tab</kbd> completes a path.</li>
+  <li>If you want the session to have its own copy of the repository, press <kbd>Space</kbd> on <a href="#worktrees">Worktree</a>.</li>
+  <li>Type the prompt and press <kbd>Enter</kbd>. Herald starts Claude Code, waits two seconds, then types your prompt.</li>
+</ol>
+<p>You are now typing in that session. Press <kbd>Ctrl</kbd>+<kbd>G</kbd> to go back to the sidebar, where you can start another one.</p>
+</section>
+
+<section id="statuses">
+<h2>What each status means</h2>
+<p>The sidebar shows one line for each session. Its border turns red while any session needs you.</p>
+<table>
+  <thead><tr><th>Status</th><th>Meaning</th></tr></thead>
+  <tbody>
+    <tr><td><span class="st dim">○ starting</span></td><td>Herald has not heard from the session since it was started or found again.</td></tr>
+    <tr><td><span class="st run">◐ running</span></td><td>Claude Code is working.</td></tr>
+    <tr><td><span class="st red">● needs input</span></td><td>Claude Code is asking for permission to use a tool.</td></tr>
+    <tr><td><span class="st red">● error</span></td><td>A tool call failed. Claude Code may carry on by itself, and the status then goes back to running.</td></tr>
+    <tr><td><span class="st green">✓ done</span></td><td>Claude Code has finished its turn and is waiting for you.</td></tr>
+    <tr><td><span class="st green">✓ stopped</span></td><td>You dismissed a finished session.</td></tr>
+    <tr><td><span class="st red">✗ error</span></td><td>You dismissed an error.</td></tr>
+  </tbody>
+</table>
+<p>Dismissing with <kbd>d</kbd> does not end a session. It does fix the label, though: a dismissed session keeps showing <em>stopped</em> or <em>error</em> until you restart Herald, even if you give it more work.</p>
+</section>
+
+<section id="attention">
+<h2>How Herald picks the session to show</h2>
+<p>When you are in the sidebar and have not pressed a key for three seconds, Herald opens the session that needs you most and puts you in it. The order is:</p>
+<ol>
+  <li>Failed tool calls</li>
+  <li>Permission prompts</li>
+  <li>Finished turns</li>
+</ol>
+<p>Within each group, the one that has waited longest comes first. Herald never switches while you are typing in a session or filling in the new session form.</p>
+<p>To clear an alert, answer the session. For errors and finished turns you can also press <kbd>d</kbd> in the sidebar.</p>
+</section>
+
+<section id="keys">
+<h2>Keys</h2>
+<h3>Sidebar</h3>
+<table>
+  <thead><tr><th>Key</th><th>Action</th></tr></thead>
+  <tbody>
+    <tr><td><kbd>n</kbd></td><td>New session</td></tr>
+    <tr><td><kbd>j</kbd> or <kbd>↓</kbd></td><td>Next session</td></tr>
+    <tr><td><kbd>k</kbd> or <kbd>↑</kbd></td><td>Previous session</td></tr>
+    <tr><td><kbd>Enter</kbd></td><td>Open the selected session</td></tr>
+    <tr><td><kbd>Tab</kbd></td><td>Go back to the session on screen</td></tr>
+    <tr><td><kbd>d</kbd></td><td>Dismiss the selected session's alert</td></tr>
+    <tr><td><kbd>x</kbd> or <kbd>Delete</kbd></td><td>End the selected session at once, <a href="#worktrees">with its worktree</a></td></tr>
+    <tr><td><kbd>q</kbd> or <kbd>Ctrl</kbd>+<kbd>C</kbd></td><td>Quit Herald and leave the sessions running</td></tr>
+  </tbody>
+</table>
+<h3>In a session</h3>
+<table class="wrap">
+  <thead><tr><th>Key</th><th>Action</th></tr></thead>
+  <tbody>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>G</kbd></td><td>Return to the sidebar</td></tr>
+    <tr><td><kbd>Page Up</kbd> / <kbd>Page Down</kbd></td><td>Scroll five lines. The mouse wheel scrolls three.</td></tr>
+    <tr><td><kbd>Esc</kbd></td><td>Goes to Claude Code, where it interrupts the current turn</td></tr>
+    <tr><td>Letters, <kbd>Enter</kbd>, <kbd>Tab</kbd>, <kbd>Shift</kbd>+<kbd>Tab</kbd>, arrows, <kbd>Backspace</kbd></td><td>Go to Claude Code</td></tr>
+  </tbody>
+</table>
+<p>Typing while scrolled back returns you to the latest output. <a href="#ctrl-keys">Other Ctrl shortcuts do not reach Claude Code</a>.</p>
+<h3>New session form</h3>
+<table>
+  <thead><tr><th>Key</th><th>Action</th></tr></thead>
+  <tbody>
+    <tr><td><kbd>Enter</kbd></td><td>Next field, or start the session from the prompt field</td></tr>
+    <tr><td><kbd>Tab</kbd></td><td>Next field, or complete the path in the directory field</td></tr>
+    <tr><td><kbd>Space</kbd></td><td>Turn the worktree option on or off</td></tr>
+    <tr><td><kbd>Esc</kbd></td><td>Cancel</td></tr>
+  </tbody>
+</table>
+</section>
+
+<section id="worktrees">
+<h2>Use worktrees to keep sessions apart</h2>
+<p>With <strong>Worktree</strong> on, the session works in its own <a href="https://git-scm.com/docs/git-worktree">git worktree</a>, on a new branch named after it, such as <code>herald/fix-auth-5cdd5ae4</code>. It starts from your last commit, so uncommitted changes are not included.</p>
+<p>Turn it on when you run more than one session in the same repository. Herald can follow only one session per folder: a second one there takes over the first one's updates.</p>
+<div class="note">
+<p><strong>Ending a session deletes its worktree and its branch.</strong> Pressing <kbd>x</kbd> does this at once, without asking, even if there are uncommitted changes or unmerged commits. Merge or push the work you want to keep first.</p>
+</div>
+<p style="margin-top:16px">The option is available when the folder you started Herald from is in a git repository with at least one commit.</p>
+</section>
+
+<section id="quit">
+<h2>Quit and come back</h2>
+<p>Sessions run in tmux, so they carry on when you quit Herald or it crashes. Start <code>herald</code> again and it finds them. It also catches up on what happened while it was closed. Sessions do not survive a restart of the computer.</p>
+<p>You can also use the sessions without Herald:</p>
+<div class="copy"><pre><code>tmux attach -t herald</code></pre></div>
+<p>Press <kbd>Ctrl</kbd>+<kbd>B</kbd> then <kbd>n</kbd> for the next session, and <kbd>Ctrl</kbd>+<kbd>B</kbd> then <kbd>d</kbd> to leave them running and go back to your shell.</p>
+</section>
+
+<section id="configuration">
+<h2>Change the keys</h2>
+<p>Put a <code>herald.toml</code> file in the folder you start Herald from. Herald reads it once, at start. Anything you leave out keeps its default.</p>
+<div class="copy"><pre><code>[keys.sidebar]
+quit = "Q"
+move_down = ["j", "down"]
+
+[keys.main_area]
+return_to_sidebar = "ctrl+b"</code></pre></div>
+<table class="wrap">
+  <thead><tr><th>Section</th><th>Actions</th></tr></thead>
+  <tbody>
+    <tr><td><code>keys.sidebar</code></td><td><code>new_session</code>, <code>move_down</code>, <code>move_up</code>, <code>select_session</code>, <code>switch_to_main</code>, <code>dismiss</code>, <code>kill_session</code>, <code>quit</code>, <code>force_quit</code></td></tr>
+    <tr><td><code>keys.main_area</code></td><td><code>return_to_sidebar</code>, <code>scroll_up</code>, <code>scroll_down</code></td></tr>
+    <tr><td><code>keys.dialog</code></td><td><code>next_field</code>, <code>submit</code>, <code>close</code></td></tr>
+  </tbody>
+</table>
+<p>Write a key as a single character or one of <code>enter</code>, <code>esc</code>, <code>tab</code>, <code>space</code>, <code>backspace</code>, <code>delete</code>, <code>up</code>, <code>down</code>, <code>left</code>, <code>right</code>, <code>home</code>, <code>end</code>, <code>pageup</code> and <code>pagedown</code>. Add <code>ctrl+</code>, <code>shift+</code> or <code>alt+</code> in front. Single characters are case-sensitive.</p>
+<p>If the file has a mistake, Herald uses the defaults and writes a warning to its log.</p>
+</section>
+
+<section id="files">
+<h2>Files Herald creates</h2>
+<table class="wrap">
+  <thead><tr><th>What</th><th>Where</th></tr></thead>
+  <tbody>
+    <tr><td>Claude Code hooks</td><td><code>.claude/settings.local.json</code> in the session's folder. Your own settings and hooks in it are kept, and Herald's are removed when you end the session with <kbd>x</kbd>.</td></tr>
+    <tr><td>Worktrees</td><td>macOS: <code>~/Library/Application Support/herald/worktrees/</code><br>Linux: <code>~/.local/share/herald/worktrees/</code></td></tr>
+    <tr><td>Logs</td><td>The <code>herald/logs/</code> folder beside the worktrees. They include each session's nickname, folder and first prompt.</td></tr>
+    <tr><td>Sockets and saved events</td><td>macOS: <code>$TMPDIR/herald-&lt;uid&gt;/</code><br>Linux: <code>$XDG_RUNTIME_DIR/herald/</code><br>Only your user can read this folder.</td></tr>
+  </tbody>
+</table>
+</section>
+
+<section id="troubleshooting">
+<h2>Troubleshooting</h2>
+<p>Most problems leave a message in the newest log, which <code>latest.log</code> in the logs folder points to.</p>
+
+<h3>A new session does not appear</h3>
+<p>Herald shows no error when a session fails to start. Look in the log. Check that tmux is installed and that the directory exists.</p>
+
+<h3>The prompt was not entered</h3>
+<p>Herald types the prompt two seconds after it starts Claude Code. If Claude Code is still loading, or is asking you to sign in or trust the folder, the prompt can get lost. Answer the question, then type the prompt yourself.</p>
+
+<h3>A session stays on "starting"</h3>
+<p>Herald is not getting updates from it. Check that <code>python3 --version</code> works, and that no other session is using the same folder.</p>
+
+<h3>Sessions are missing after a restart</h3>
+<p>Herald needs a UTF-8 locale to find running sessions. Check with <code>locale</code>. If it does not say UTF-8, set one and start Herald again:</p>
+<div class="copy"><pre><code>export LC_ALL=en_US.UTF-8
+herald</code></pre></div>
+
+<h3 id="ctrl-keys">Ctrl+C types "C-c"</h3>
+<p>Herald does not pass Ctrl shortcuts on to Claude Code yet. They arrive as text. Press <kbd>Esc</kbd> to interrupt Claude Code, or <a href="#quit">attach with tmux</a> when you need a Ctrl shortcut.</p>
+
+<h3>A session does not fill the window</h3>
+<p>Sessions are 80 columns by 24 rows, whatever the size of your terminal.</p>
+</section>
+</main>
+</div>
+
+<footer><p>Herald is open source under the <a href="https://github.com/vss-island/herald/blob/main/LICENSE">MIT License</a>. Found a mistake? <a href="https://github.com/vss-island/herald/issues">Open an issue</a>.</p></footer>
+
+<script>
+for (const box of document.querySelectorAll('.copy')) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.textContent = 'Copy';
+  button.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(box.querySelector('code').textContent);
+      button.textContent = 'Copied';
+    } catch {
+      button.textContent = 'Failed';
+    }
+    setTimeout(() => { button.textContent = 'Copy'; }, 1500);
+  };
+  box.append(button);
+}
+</script>
+</body>
+</html>
