@@ -19,10 +19,11 @@ use super::spec::{HostPaths, HostSpec};
 /// slows the agent down.
 const CLIENT_BACKLOG: usize = 256;
 const READ_CHUNK: usize = 16 * 1024;
-/// How long the program gets to exit by itself when the session is killed.
+/// How long the program and those it started get to exit by themselves when
+/// the session is killed.
 const EXIT_GRACE: Duration = Duration::from_secs(3);
-/// How long programs it started get after that.
-const LEFTOVER_GRACE: Duration = Duration::from_millis(100);
+/// How long to wait for programs that were forced to end.
+const FORCED_EXIT: Duration = Duration::from_millis(100);
 
 struct Core {
     screen: Screen,
@@ -53,7 +54,8 @@ impl Core {
 struct Host {
     core: Mutex<Core>,
     input: Sender<Vec<u8>>,
-    pid: Option<u32>,
+    /// The program, until it is stopped.
+    pid: Mutex<Option<u32>>,
     done: Sender<()>,
 }
 
@@ -95,7 +97,7 @@ pub fn serve(spec: &HostSpec, paths: &HostPaths) -> Result<()> {
     let host = Arc::new(Host {
         core: Mutex::new(Core { screen, master, clients: Vec::new(), exited }),
         input,
-        pid: program.as_ref().and_then(|(child, ..)| child.process_id()),
+        pid: Mutex::new(program.as_ref().and_then(|(child, ..)| child.process_id())),
         done,
     });
 
@@ -286,27 +288,35 @@ fn handle_client(host: &Arc<Host>, mut stream: UnixStream) -> Result<()> {
 
 /// End the program and what it left running: ask first, then force it.
 fn stop_program(host: &Host) {
-    let exited = || host.core.lock().unwrap().exited.is_some();
-    let Some(pid) = host.pid else { return };
+    // Held to the end, so that a second request waits and then finds nothing.
+    let mut program = host.pid.lock().unwrap();
+    let Some(pid) = program.take() else { return };
     let pid = pid as libc::pid_t;
-    // SAFETY: plain signal call. The program leads its own process group, and
-    // the group's id stays reserved until the program is collected below.
-    let signal = |sig| unsafe { libc::killpg(pid, sig) };
+    // SAFETY: plain signal calls. The program leads its own process group, and
+    // the group's id stays reserved while the program is not collected or the
+    // group has other members. Signal 0 only checks whether it has any.
+    let signal = |sig| unsafe { libc::killpg(pid, sig) } == 0;
+    // SAFETY: a null status is allowed.
+    let collect = || unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
+    let wait_until = |deadline, done: &dyn Fn() -> bool| {
+        while !done() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        done()
+    };
+
     signal(libc::SIGHUP);
     signal(libc::SIGTERM);
     let deadline = Instant::now() + EXIT_GRACE;
-    while !exited() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(10));
+    if wait_until(deadline, &|| host.core.lock().unwrap().exited.is_some()) {
+        collect();
+        if !wait_until(deadline, &|| !signal(0)) {
+            signal(libc::SIGKILL);
+        }
+    } else {
+        signal(libc::SIGKILL);
+        collect();
     }
-    // The others got the same signals. Give them a moment too.
-    std::thread::sleep(LEFTOVER_GRACE);
-    signal(libc::SIGKILL);
-    // SAFETY: a null status is allowed.
-    unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
-    // The session's worktree may be removed next, so let the others end first.
-    let deadline = Instant::now() + LEFTOVER_GRACE;
-    // SAFETY: signal 0 only checks whether the group has members.
-    while unsafe { libc::killpg(pid, 0) } == 0 && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    // The session's worktree may be removed next, so let them end first.
+    wait_until(Instant::now() + FORCED_EXIT, &|| !signal(0));
 }

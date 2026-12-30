@@ -188,6 +188,17 @@ async fn kill_stops_what_an_ended_program_left_running() {
 }
 
 #[tokio::test]
+async fn kill_lets_what_the_program_started_clean_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = "(trap 'sleep 1; touch cleaned; exit' TERM; trap '' HUP; echo ready
+                   while :; do sleep 0.05; done) & exec cat";
+    let client = connect(&host(dir.path(), script), (40, 10));
+    wait_for_text(&client, "ready");
+    client.kill().await.unwrap();
+    assert!(dir.path().join("cleaned").exists());
+}
+
+#[tokio::test]
 async fn kill_tells_when_the_host_was_already_gone() {
     let dir = tempfile::tempdir().unwrap();
     let paths = host(dir.path(), "cat");
