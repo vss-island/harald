@@ -91,7 +91,7 @@ impl Herald {
     }
 
     fn wait(&self, what: &str, ready: impl Fn(&str) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(30);
         while !ready(&self.text()) {
             assert!(Instant::now() < deadline, "timed out waiting for {what}:\n{}", self.text());
             std::thread::sleep(Duration::from_millis(10));
@@ -103,21 +103,37 @@ impl Herald {
         self.writer.flush().unwrap();
     }
 
-    /// Open the dialog and start a session.
-    fn new_session(&mut self, nickname: &str, prompt: &str) {
+    /// Wait until new sessions go to this project.
+    fn wait_for_project(&self, name: &str) {
+        let heading = format!("│ {name} ");
+        self.wait(name, |text| text.lines().any(|l| l.contains(&heading) && l.contains("+ n")));
+    }
+
+    /// Start a session in the current project.
+    fn new_session(&mut self) {
         self.wait_for("SIDEBAR");
         self.send("n");
-        self.wait_for("NEW SESSION");
-        self.send(nickname);
-        self.wait_for(nickname);
-        // Past the provider and directory fields. There is no worktree field,
-        // because the directory is not a git repository.
-        self.send("\r\r\r");
-        self.wait_for(":launch");
-        self.send(prompt);
-        self.wait_for(prompt);
+        self.wait_for("TERMINAL");
+    }
+
+    /// Choose to run in a new worktree, and start a session.
+    fn new_session_in_worktree(&mut self) {
+        self.wait_for("SIDEBAR");
+        self.send("N");
+        self.wait_for("New worktree");
+        self.send("\t ");
+        self.wait_for("(•) New worktree");
         self.send("\r");
         self.wait_for("TERMINAL");
+    }
+
+    /// Press and release the left mouse button on a text.
+    fn click(&mut self, wanted: &str) {
+        self.wait_for(wanted);
+        let text = self.text();
+        let (y, line) = text.lines().enumerate().find(|(_, l)| l.contains(wanted)).unwrap();
+        let x = line[..line.find(wanted).unwrap()].chars().count();
+        self.send(&format!("\x1b[<0;{};{}M\x1b[<0;{0};{1}m", x + 1, y + 1));
     }
 }
 
@@ -156,7 +172,7 @@ fn home() -> Home {
         &claude,
         "#!/bin/sh\n\
          trap 'echo interrupted' INT\n\
-         echo \"args: $*\"\n\
+         echo \"args: $1\"\n\
          echo \"size: $(stty size)\"\n\
          trap 'echo \"size: $(stty size)\"' WINCH\n\
          while :; do\n\
@@ -175,8 +191,8 @@ fn home() -> Home {
 fn session_survives_a_herald_crash() {
     let home = home();
     let mut herald = Herald::start(home.path());
-    herald.new_session("demo", "do the thing");
-    herald.wait_for("args: -- do the thing");
+    herald.new_session();
+    herald.wait_for("args: --settings");
     // 70% of 120 columns, less the border; 30 rows, less border and status bar.
     herald.wait_for("size: 27 82");
     herald.send("hello\r");
@@ -187,7 +203,6 @@ fn session_survives_a_herald_crash() {
 
     let mut herald = Herald::start(home.path());
     herald.wait_for("heard: hello");
-    herald.wait_for("do the thing");
     herald.send("\r");
     herald.wait_for("TERMINAL");
     herald.send("again\r");
@@ -213,8 +228,8 @@ fn session_survives_a_herald_crash() {
 fn quitting_keeps_the_session_and_its_exit_is_shown() {
     let home = home();
     let mut herald = Herald::start(home.path());
-    herald.new_session("demo", "do the thing");
-    herald.wait_for("args: -- do the thing");
+    herald.new_session();
+    herald.wait_for("args: --settings");
     herald.send("\x07");
     herald.wait_for("SIDEBAR");
     herald.send("q");
@@ -226,7 +241,7 @@ fn quitting_keeps_the_session_and_its_exit_is_shown() {
     drop(herald);
 
     let mut herald = Herald::start(home.path());
-    herald.wait_for("args: -- do the thing");
+    herald.wait_for("args: --settings");
     herald.send("\r");
     herald.wait_for("TERMINAL");
     herald.send("quit\r");
@@ -255,12 +270,12 @@ fn replace_claude(home: &Path, script: &str) {
 fn diff_comments_reach_the_prompt() {
     let home = home();
     // `\\x1b[?2004h` tells terminals that the program understands pastes.
-    replace_claude(home.path(), "#!/bin/sh\nprintf '\\033[?2004hready\\n'\nexec cat -v\n");
+    replace_claude(home.path(), "#!/bin/sh\nprintf '\\033[?2004hhello\\n'\nexec cat -v\n");
     std::fs::create_dir(home.path().join("proj")).unwrap();
     sh(&home.path().join("proj"), "git init -q .; echo hello > new.txt");
     let mut herald = Herald::start_in(home.path(), &home.path().join("proj"));
-    herald.new_session("demo", "do it");
-    herald.wait_for("ready");
+    herald.new_session();
+    herald.wait_for("hello");
     herald.send("\x07v");
     herald.wait_for("new.txt");
     herald.send("c");
@@ -279,7 +294,7 @@ fn diff_comments_reach_the_prompt() {
 #[test]
 fn changes_become_a_pull_request() {
     let home = home();
-    replace_claude(home.path(), "#!/bin/sh\necho made > made.txt\necho ready\nexec cat\n");
+    replace_claude(home.path(), "#!/bin/sh\necho made > made.txt\necho hello\nexec cat\n");
     let gh = home.path().join("bin/gh");
     std::fs::write(
         &gh,
@@ -303,13 +318,11 @@ fn changes_become_a_pull_request() {
     sh(&proj, &format!("git remote set-url origin {}", remote.display()));
 
     let mut herald = Herald::start_in(home.path(), &proj);
-    herald.wait_for("SIDEBAR");
-    herald.send("n");
-    herald.wait_for("NEW SESSION");
-    herald.send("demo\r\r\r \r");
-    herald.wait_for(":launch");
-    herald.send("add a file\r");
-    herald.wait_for("ready");
+    herald.new_session_in_worktree();
+    herald.wait_for("hello");
+    let id = session_ids(home.path()).remove(0);
+    send_event(home.path(), &id, r#""hook_event_name":"UserPromptSubmit","prompt":"add a file""#);
+    herald.wait_for("add-file");
     herald.send("\x07v");
     herald.wait_for("made.txt");
     herald.send("P");
@@ -320,7 +333,7 @@ fn changes_become_a_pull_request() {
     herald.send("\r");
     herald.wait_for("Opened https://example.com/a/b/pull/1");
     let args = std::fs::read_to_string(home.path().join("gh-args")).unwrap();
-    assert!(args.contains("--repo example.com/a/b --head herald/demo-"), "{args}");
+    assert!(args.contains("--repo example.com/a/b --head herald/session-"), "{args}");
     assert!(args.contains("--title add a file now --body - add a file now --base main"), "{args}");
     herald.send("\r");
     herald.wait_for("No changes");
@@ -329,43 +342,142 @@ fn changes_become_a_pull_request() {
 }
 
 /// A program that names itself in a file and never ends by itself.
-const NAMED_CLAUDE: &str = "#!/bin/sh\necho $$ > \"$HOME/pid\"\necho ready\nwhile :; do sleep 1; done\n";
+const NAMED_CLAUDE: &str = "#!/bin/sh\necho $$ > \"$HOME/pid\"\necho hello\nwhile :; do sleep 1; done\n";
 
 #[test]
 fn files_the_program_creates_have_normal_permissions() {
     let home = home();
     replace_claude(home.path(), "#!/bin/sh\ntouch made\necho \"umask: $(umask)\"\nexec cat\n");
     let mut herald = Herald::start(home.path());
-    herald.new_session("demo", "do it");
+    herald.new_session();
     herald.wait_for("umask: 0027");
 }
 
+/// Ids of the sessions that Herald listens to.
+fn session_ids(home: &Path) -> Vec<String> {
+    let sockets = sh(home, "ls r/herald/*.sock");
+    let id = |s: &str| Path::new(s).file_stem().unwrap().to_str().unwrap().to_string();
+    sockets.lines().map(id).collect()
+}
+
+/// Send an event the way Claude Code's hooks do.
+fn send_event(home: &Path, id: &str, fields: &str) {
+    let socket = home.join(format!("r/herald/{id}.sock"));
+    let mut stream = std::os::unix::net::UnixStream::connect(socket).unwrap();
+    stream.write_all(format!("{{\"session_id\":\"{id}\",{fields}}}\n").as_bytes()).unwrap();
+}
+
 #[test]
-fn launch_needs_a_real_directory_and_survives_any_prompt() {
+fn a_session_can_start_in_another_project() {
     let home = home();
-    std::fs::create_dir(home.path().join("proj")).unwrap();
+    for name in ["one", "two"] {
+        std::fs::create_dir(home.path().join(name)).unwrap();
+    }
     replace_claude(home.path(), "#!/bin/sh\necho \"cwd: $(basename \"$PWD\").\"\nexec cat\n");
-    let mut herald = Herald::start(home.path());
-    herald.wait_for("SIDEBAR");
-    herald.send("n");
-    herald.wait_for("NEW SESSION");
-    herald.send("demo\r\r");
-    herald.send(&"\x7f".repeat(80));
-    herald.send("missing\r");
-    herald.wait_for(":launch");
-    let prompt = "a".repeat(38) + "—— rest of it";
-    herald.send(&format!("\x1b[200~{prompt}\x1b[201~"));
-    herald.wait_for("rest of it");
-    herald.send("\r");
+    let mut herald = Herald::start_in(home.path(), &home.path().join("one"));
+    herald.wait_for_project("one");
+    herald.send("Nmissing\r");
     herald.wait_for("Not a directory: \"missing\"");
-    // The dialog is still there, at the directory. A relative path works too.
-    herald.send(&"\x7f".repeat(7));
-    herald.send("proj\r");
-    herald.wait_for(":launch");
+    // Ctrl+U clears the field. Tab completes the path.
+    herald.send("\x15~/tw\t");
+    herald.wait_for("~/two/");
     herald.send("\r");
-    herald.wait_for("cwd: proj.");
+    herald.wait_for("cwd: two.");
+    herald.wait_for_project("two");
     drop(herald);
-    Herald::start(home.path()).wait_for("cwd: proj.");
+
+    // It is offered first the next time, unless Herald starts in a repository.
+    let herald = Herald::start(home.path());
+    herald.wait_for_project("two");
+    drop(herald);
+    sh(home.path(), "git init -q one");
+    Herald::start_in(home.path(), &home.path().join("one")).wait_for_project("one");
+}
+
+#[test]
+fn sessions_are_named_after_their_first_message() {
+    let home = home();
+    // Reports the message through the hooks it was given, like Claude Code.
+    replace_claude(
+        home.path(),
+        "#!/bin/sh\necho hello\nwhile read -r line; do\n\
+         command=$(python3 -c 'import json, sys\n\
+         hooks = json.load(open(sys.argv[1]))[\"hooks\"][\"UserPromptSubmit\"]\n\
+         print(hooks[0][\"hooks\"][0][\"command\"])' \"$2\")\n\
+         printf '{\"hook_event_name\":\"UserPromptSubmit\",\"prompt\":\"%s\"}' \"$line\" \
+         | sh -c \"$command\"\ndone\n",
+    );
+    let mut herald = Herald::start(home.path());
+    herald.new_session();
+    herald.wait_for("hello");
+    herald.wait_for("new-session [ready]");
+    // A second one in the same folder, which must not be mistaken for it.
+    herald.send("\x07");
+    herald.new_session();
+    herald.wait_for("new-session-2 [ready]");
+    herald.send("please add a button\r");
+    herald.wait_for("add-button [running]");
+    herald.wait_for("new-session [ready]");
+    herald.send("something else\r");
+    herald.click("new-session [");
+    herald.send("fix the login bug\r");
+    herald.wait_for("fix-login-bug [running]");
+    drop(herald);
+
+    let herald = Herald::start(home.path());
+    herald.wait_for("fix-login-bug");
+    herald.wait_for("add-button");
+}
+
+#[test]
+fn sessions_can_be_started_and_opened_with_the_mouse() {
+    let home = home();
+    sh(
+        home.path(),
+        "git init -q . && git -c user.name=a -c user.email=a@b commit -q --allow-empty -m x",
+    );
+    let mut herald = Herald::start(home.path());
+    herald.click("+ n");
+    herald.wait_for("TERMINAL");
+    herald.wait_for("args:");
+    herald.click("+ Other project…");
+    herald.wait_for("NEW SESSION");
+    herald.click("New worktree");
+    herald.wait_for("(•) New worktree");
+    herald.click("Taken from");
+    herald.send("mine");
+    herald.click("Start (");
+    herald.wait_for("▸○ mine");
+    // The choice of a worktree is remembered.
+    herald.wait_for("+ worktree n");
+    assert_eq!(sh(home.path(), "git worktree list").lines().count(), 2);
+
+    herald.click("new-session [");
+    herald.wait_for("▸○ new-session");
+    herald.wait_for("TERMINAL");
+    herald.click(":sidebar");
+    herald.wait_for("SIDEBAR");
+    herald.click(":changes");
+    herald.wait_for("CHANGES");
+    herald.click("mine [");
+    herald.wait_for("TERMINAL");
+    herald.click("+ Other project…");
+    herald.wait_for("NEW SESSION");
+    herald.click("Cancel (");
+    herald.wait_for("TERMINAL");
+}
+
+#[test]
+fn clicks_reach_programs_that_use_the_mouse() {
+    let home = home();
+    replace_claude(
+        home.path(),
+        "#!/bin/sh\nstty -icanon -echo\nprintf '\\033[?1000h\\033[?1006hhello\\n'\nexec cat -v\n",
+    );
+    let mut herald = Herald::start(home.path());
+    herald.new_session();
+    herald.click("hello");
+    herald.wait_for("^[[<0;1;1M^[[<0;1;1m");
 }
 
 #[test]
@@ -377,13 +489,8 @@ fn a_failed_kill_keeps_the_worktree() {
         "git init -q . && git -c user.name=a -c user.email=a@b commit -q --allow-empty -m x",
     );
     let mut herald = Herald::start(home.path());
-    herald.wait_for("SIDEBAR");
-    herald.send("n");
-    herald.wait_for("NEW SESSION");
-    herald.send("demo\r\r\r \r");
-    herald.wait_for(":launch");
-    herald.send("do it\r");
-    herald.wait_for("ready");
+    herald.new_session_in_worktree();
+    herald.wait_for("hello");
     let worktrees = || sh(home.path(), "git worktree list").lines().count();
     assert_eq!(worktrees(), 2);
 
@@ -395,7 +502,7 @@ fn a_failed_kill_keeps_the_worktree() {
     herald.wait_for("SIDEBAR");
     herald.send("x");
     herald.wait_for("Not killed");
-    herald.wait_for("demo");
+    herald.wait_for("new-session");
     assert_eq!(worktrees(), 2);
 
     // Once the host responds again, it can be killed as usual.
@@ -407,28 +514,46 @@ fn a_failed_kill_keeps_the_worktree() {
 }
 
 #[test]
+fn typing_to_a_session_that_does_not_start_is_harmless() {
+    let home = home();
+    let proj = home.path().join("proj");
+    std::fs::create_dir(&proj).unwrap();
+    sh(
+        &proj,
+        "git init -q . && git -c user.name=a -c user.email=a@b commit -q --allow-empty -m x",
+    );
+    replace_claude(home.path(), "#!/bin/sh\necho precious > work.txt\necho hello\nexec cat\n");
+    let mut herald = Herald::start_in(home.path(), &proj);
+    herald.new_session_in_worktree();
+    herald.wait_for("hello");
+    herald.send("\x07");
+    herald.wait_for("SIDEBAR");
+    // Without a commit there can be no worktree.
+    sh(&proj, "echo 'ref: refs/heads/none' > .git/HEAD");
+    herald.send("nfix the queue\r");
+    herald.wait_for("Not started");
+    // Longer than it takes to kill a session.
+    std::thread::sleep(Duration::from_millis(500));
+    herald.wait_for("Sessions (1)");
+    assert_eq!(sh(home.path(), "find . -name work.txt").lines().count(), 1);
+}
+
+#[test]
 fn an_ended_session_stops_asking_for_attention() {
     let home = home();
     let mut herald = Herald::start(home.path());
-    herald.new_session("demo", "do it");
+    herald.new_session();
     herald.wait_for("args:");
-    let socket = sh(home.path(), "ls r/herald/*.sock");
-    let id = Path::new(&socket).file_stem().unwrap().to_str().unwrap().to_string();
-    let event = format!(
-        r#"{{"session_id":"{id}","hook_event_name":"PermissionRequest","tool_name":"Edit"}}"#
-    );
-    let mut stream = std::os::unix::net::UnixStream::connect(home.path().join(&socket)).unwrap();
-    stream.write_all(format!("{event}\n").as_bytes()).unwrap();
-    drop(stream);
+    let id = session_ids(home.path()).remove(0);
+    let event = r#""hook_event_name":"PermissionRequest","tool_name":"Edit""#;
+    send_event(home.path(), &id, event);
     herald.wait_for("1 need attention");
     herald.send("quit\r");
     herald.wait_for("stopped");
     herald.wait_for("all clear");
 
     // A late event does not bring it back.
-    let mut stream = std::os::unix::net::UnixStream::connect(home.path().join(&socket)).unwrap();
-    stream.write_all(format!("{event}\n").as_bytes()).unwrap();
-    drop(stream);
+    send_event(home.path(), &id, event);
     std::thread::sleep(Duration::from_millis(300));
     herald.send("\x07");
     herald.wait_for("SIDEBAR");

@@ -4,6 +4,7 @@ mod diff;
 mod events;
 mod host;
 mod input;
+mod projects;
 mod provider;
 mod session;
 mod tmux;
@@ -319,6 +320,9 @@ async fn run_tui() -> Result<()> {
             let _ = session_tx.send(AppEvent::Session(id));
         }),
     );
+    if let Some(dir) = dirs::data_dir() {
+        app.load_projects(dir.join("herald").join("projects.json"));
+    }
     app.set_terminal_size(Rect::new(0, 0, size.width, size.height));
 
     // Reconnect to sessions Herald hosts itself
@@ -424,6 +428,10 @@ async fn run_loop(
         }
 
         // Process pending async actions
+        if app.has_pending_launch() {
+            app.process_pending_launch().await;
+            draw_at = Some(std::time::Instant::now());
+        }
         if app.pending_kill.is_some() {
             app.process_pending_kill().await;
             draw_at = Some(std::time::Instant::now());
@@ -455,7 +463,7 @@ async fn run_loop(
                         app.handle_key(key).await;
                     }
                     Some(AppEvent::Mouse(mouse)) => {
-                        app.handle_mouse(mouse);
+                        app.handle_mouse(mouse).await;
                     }
                     Some(AppEvent::Hook(hook_event)) => {
                         app.handle_hook_event(hook_event);

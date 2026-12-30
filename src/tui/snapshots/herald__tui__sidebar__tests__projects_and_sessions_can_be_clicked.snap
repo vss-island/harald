@@ -1,0 +1,16 @@
+---
+source: src/tui/sidebar.rs
+expression: "render_to_string(widget(0), 30, 12)"
+---
+┌ Sessions (5) ──────────────┐
+│ website                  + │
+│  ◐ session-0 [running]     │
+│  ◐ session-1 [running]     │
+│  ◐ session-2 [running]     │
+│ a-project-wit + worktree n │
+│  ◐ session-3 [running]     │
+│  ◐ session-4 [running]     │
+│ 日 本 語 の と て も 長 い フ ォ ル  + │
+│                            │
+│ Other…                   N │
+└────────────────────────────┘

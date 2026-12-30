@@ -70,6 +70,7 @@ pub struct KeysSection {
 pub struct SidebarSection {
     pub quit: Option<OneOrMany>,
     pub new_session: Option<OneOrMany>,
+    pub new_session_in: Option<OneOrMany>,
     pub move_down: Option<OneOrMany>,
     pub move_up: Option<OneOrMany>,
     pub select_session: Option<OneOrMany>,
@@ -144,6 +145,8 @@ pub struct KeyBindings {
 pub struct SidebarKeys {
     pub quit: Vec<KeyEvent>,
     pub new_session: Vec<KeyEvent>,
+    /// Choose the project and other options first.
+    pub new_session_in: Vec<KeyEvent>,
     pub move_down: Vec<KeyEvent>,
     pub move_up: Vec<KeyEvent>,
     pub select_session: Vec<KeyEvent>,
@@ -195,6 +198,7 @@ impl Default for SidebarKeys {
         Self {
             quit: vec![KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE)],
             new_session: vec![KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE)],
+            new_session_in: vec![KeyEvent::from(KeyCode::Char('N'))],
             move_down: vec![
                 KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
                 KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
@@ -423,6 +427,7 @@ fn resolve_keybindings(keys: KeysSection) -> KeyBindings {
         sidebar: SidebarKeys {
             quit: resolve(sb.quit, defaults.sidebar.quit),
             new_session: resolve(sb.new_session, defaults.sidebar.new_session),
+            new_session_in: resolve(sb.new_session_in, defaults.sidebar.new_session_in),
             move_down: resolve(sb.move_down, defaults.sidebar.move_down),
             move_up: resolve(sb.move_up, defaults.sidebar.move_up),
             select_session: resolve(sb.select_session, defaults.sidebar.select_session),

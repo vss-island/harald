@@ -173,6 +173,20 @@ impl DiffView {
         }
     }
 
+    /// Put the cursor on a line of the screen. Clicking the line it is on
+    /// starts a comment.
+    pub fn click(&mut self, row: u16) {
+        let index = self.top + row as usize;
+        if self.editing.is_some() || index >= self.diff().map_or(0, |d| d.lines.len()) {
+            return;
+        }
+        if index == self.cursor {
+            self.start_comment();
+        } else {
+            self.cursor = index;
+        }
+    }
+
     /// Keep the cursor on a line, and the line on the screen.
     fn clamp(&mut self) {
         let count = self.diff().map_or(0, |d| d.lines.len());
@@ -411,6 +425,24 @@ mod tests {
 
     fn current(v: &DiffView) -> &str {
         &v.diff().unwrap().lines[v.cursor].text
+    }
+
+    #[test]
+    fn a_click_selects_a_line_and_a_second_one_comments() {
+        let mut v = view(&[("a", 9)], 4);
+        v.move_cursor(Move::Lines(5));
+        assert_eq!(v.top, 2);
+        v.click(1);
+        assert_eq!(current(&v), "a 2");
+        assert!(v.comment_input().is_none());
+        v.click(1);
+        assert!(v.comment_input().is_some());
+        // Not while a comment is being written, and not below the last line.
+        v.click(0);
+        assert_eq!(current(&v), "a 2");
+        v.finish_comment(false);
+        v.click(99);
+        assert_eq!(current(&v), "a 2");
     }
 
     fn draw(v: &mut DiffView, width: u16, height: u16) -> String {

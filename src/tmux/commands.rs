@@ -90,6 +90,15 @@ pub async fn set_pane_option(pane_id: &str, key: &str, value: &str) -> Result<()
     Ok(())
 }
 
+pub async fn rename_window(pane_id: &str, name: &str) -> Result<()> {
+    // `--` keeps a name that starts with a dash from being read as an option.
+    let output = run_tmux(args(&["rename-window", "-t", pane_id, "--", name])).await?;
+    if !output.success {
+        anyhow::bail!("failed to rename the window of '{}': {}", pane_id, output.stderr);
+    }
+    Ok(())
+}
+
 pub async fn list_panes(session: &str, format: &str) -> Result<Vec<String>> {
     let output = run_tmux(args(&["list-panes", "-s", "-t", session, "-F", format])).await?;
     if !output.success {

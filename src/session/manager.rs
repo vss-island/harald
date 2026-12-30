@@ -7,8 +7,9 @@ use anyhow::{Context, Result};
 use crate::config::BackendKind;
 use crate::host::client::{self, HostClient, Notify};
 use crate::host::spec::{self, HostPaths, HostSpec};
+use crate::projects;
 use crate::provider::registry::ProviderRegistry;
-use crate::provider::{HookSetupContext, PromptDelivery};
+use crate::provider::HookSetupContext;
 use crate::session::model::{PaneId, Session, SessionId, SessionStatus};
 use crate::tmux::commands;
 
@@ -17,7 +18,9 @@ const PANE_METADATA_KEY: &str = "@herald_session_id";
 const PANE_PROVIDER_KEY: &str = "@herald_provider_id";
 const PANE_WORKDIR_KEY: &str = "@herald_working_dir";
 const PANE_WORKTREE_KEY: &str = "@herald_worktree_path";
-const SESSION_FILE_EXTENSIONS: &[&str] = &["sock", "buffer", "prompt", "lock"];
+const PANE_UNNAMED_KEY: &str = "@herald_unnamed";
+const SESSION_FILE_EXTENSIONS: &[&str] = &["sock", "buffer", "settings", "lock"];
+const PLACEHOLDER_NAME: &str = "new-session";
 
 /// Called with a session's id when a hosted session has something new.
 pub type SessionNotify = Arc<dyn Fn(SessionId) + Send + Sync>;
@@ -87,19 +90,29 @@ impl SessionManager {
         Ok(())
     }
 
+    fn unused_name(&self, name: &str) -> String {
+        let taken: Vec<&str> = self.sessions.values().map(|s| s.nickname.as_str()).collect();
+        projects::unused_name(name, &taken)
+    }
+
     /// Launch a new session with the specified provider.
+    ///
+    /// Without a name, it is named after its first message.
     pub async fn launch(
         &mut self,
-        nickname: &str,
-        prompt: &str,
+        name: Option<&str>,
         working_dir: &Path,
         provider_id: &str,
         use_worktree: bool,
     ) -> Result<SessionId> {
-        let provider = self.registry.get_by_id(provider_id)
-            .ok_or_else(|| anyhow::anyhow!("unknown provider: {}", provider_id))?;
+        if self.registry.get_by_id(provider_id).is_none() {
+            anyhow::bail!("unknown provider: {provider_id}");
+        }
 
         let session_id = SessionId(uuid::Uuid::new_v4().to_string());
+        let unnamed = name.is_none();
+        let nickname = name.map_or_else(|| self.unused_name(PLACEHOLDER_NAME), str::to_string);
+        let nickname = nickname.as_str();
 
         // Create worktree if requested (before hook install so hooks target the worktree dir).
         // Also resolve the canonical repo root so kill() can later call
@@ -107,26 +120,14 @@ impl SessionManager {
         // <data>/herald/worktrees/ layout means the worktree's parent chain
         // no longer identifies the source repo.
         let (worktree_path, repo_path) = if use_worktree {
-            match crate::worktree::git_toplevel(working_dir).await {
-                Ok(root) => match crate::worktree::WorktreeManager::create(
-                    &root, nickname, &session_id,
-                )
+            let root = crate::worktree::git_toplevel(working_dir).await?;
+            // The folder and branch keep this name when the session gets another.
+            let name = name.unwrap_or("session");
+            let path = crate::worktree::WorktreeManager::create(&root, name, &session_id)
                 .await
-                {
-                    Ok(path) => {
-                        tracing::info!(worktree = %path.display(), "created worktree for session");
-                        (Some(path), Some(root))
-                    }
-                    Err(e) => {
-                        tracing::warn!("failed to create worktree, proceeding without: {}", e);
-                        (None, None)
-                    }
-                },
-                Err(e) => {
-                    tracing::warn!("working dir is not in a git repo, skipping worktree: {}", e);
-                    (None, None)
-                }
-            }
+                .context("creating the worktree")?;
+            tracing::info!(worktree = %path.display(), "created worktree for session");
+            (Some(path), Some(root))
         } else {
             (None, None)
         };
@@ -144,7 +145,7 @@ impl SessionManager {
         let sid_clone = session_id.clone();
         let provider_id_owned = provider_id.to_string();
         let registry = self.registry.clone();
-        let install_result = tokio::task::spawn_blocking(move || {
+        let launch_command = tokio::task::spawn_blocking(move || {
             let provider = registry
                 .get_by_id(&provider_id_owned)
                 .expect("provider disappeared from registry");
@@ -154,25 +155,36 @@ impl SessionManager {
                 socket_path: rt_dir.join(format!("{}.sock", sid_clone)),
                 hook_script_path: rt_dir.join("herald-hook.py"),
             };
-            provider.install_hooks(&ctx)
+            provider.install_hooks(&ctx)?;
+            anyhow::Ok(provider.launch_command(&ctx))
         })
         .await?;
 
-        if let Err(e) = install_result {
-            rollback_worktree(&worktree_path, &repo_path).await;
-            return Err(e);
-        }
+        let launch_command = match launch_command {
+            Ok(command) => command,
+            Err(e) => {
+                rollback_worktree(&worktree_path, &repo_path).await;
+                return Err(e);
+            }
+        };
 
         if self.backend == BackendKind::Native {
             let launched = self
-                .launch_hosted(
-                    nickname,
-                    prompt,
-                    working_dir,
-                    provider_id,
-                    &session_id,
-                    worktree_path.as_deref(),
-                )
+                .launch_hosted(HostSpec {
+                    session_id: session_id.to_string(),
+                    nickname: nickname.to_string(),
+                    prompt: String::new(),
+                    provider_id: provider_id.to_string(),
+                    working_dir: working_dir.to_path_buf(),
+                    worktree_path: worktree_path.clone(),
+                    program: launch_command.program,
+                    args: launch_command.args,
+                    cwd: effective_dir.to_path_buf(),
+                    cols: self.pane_size.0,
+                    rows: self.pane_size.1,
+                    created_at: HostSpec::now_epoch(),
+                    unnamed,
+                })
                 .await;
             let client = match launched {
                 Ok(client) => client,
@@ -192,10 +204,11 @@ impl SessionManager {
             let mut session = Session::new(
                 session_id.clone(),
                 nickname.to_string(),
-                prompt.to_string(),
+                String::new(),
                 working_dir.to_path_buf(),
                 provider_id.to_string(),
             );
+            session.unnamed = unnamed;
             session.worktree_path = worktree_path;
             session.repo_path = repo_path;
             self.hosted.insert(session_id.clone(), client);
@@ -242,6 +255,7 @@ impl SessionManager {
                     .and_then(Path::to_str)
                     .unwrap_or(""),
             ),
+            (PANE_UNNAMED_KEY, if unnamed { "1" } else { "" }),
         ];
         for (key, value) in pane_options {
             if let Err(e) = commands::set_pane_option(pane_id.as_str(), key, value).await {
@@ -259,32 +273,17 @@ impl SessionManager {
             }
         }
 
-        // Generate and send launch command
-        let launch_cmd = provider.launch_command(effective_dir, prompt)?;
-        commands::send_keys(pane_id.as_str(), &launch_cmd.command).await?;
+        commands::send_keys(pane_id.as_str(), &launch_command.command).await?;
         commands::send_keys(pane_id.as_str(), "Enter").await?;
-
-        // Handle prompt delivery based on provider's preference
-        let PromptDelivery::TypeAfterDelay { delay_secs } = launch_cmd.prompt_delivery;
-        // Write prompt to a temp file to avoid shell injection.
-        let prompt_file = self.runtime_dir.join(format!("{}.prompt", session_id));
-        tokio::fs::write(&prompt_file, prompt)
-            .await
-            .context("writing prompt file")?;
-
-        tokio::time::sleep(std::time::Duration::from_secs(delay_secs)).await;
-        commands::send_keys_literal(pane_id.as_str(), prompt).await?;
-        commands::send_special_key(pane_id.as_str(), "Enter").await?;
-
-        let _ = tokio::fs::remove_file(&prompt_file).await;
 
         let mut session = Session::new(
             session_id.clone(),
             nickname.to_string(),
-            prompt.to_string(),
+            String::new(),
             working_dir.to_path_buf(),
             provider_id.to_string(),
         );
+        session.unnamed = unnamed;
         session.tmux_pane_id = pane_id;
         session.worktree_path = worktree_path;
         session.repo_path = repo_path;
@@ -293,40 +292,48 @@ impl SessionManager {
         Ok(session_id)
     }
 
+    /// Name a session after its first message, unless the user named it.
+    pub fn first_message(&mut self, id: &SessionId, message: &str) {
+        if !self.sessions.get(id).is_some_and(|s| s.unnamed) {
+            return;
+        }
+        let Some(name) = projects::session_name(message) else { return };
+        let name = self.unused_name(&name);
+        let hosted = self.hosted.contains_key(id);
+        let Some(session) = self.sessions.get_mut(id) else { return };
+        session.nickname = name.clone();
+        session.prompt = message.to_string();
+        session.unnamed = false;
+
+        // So that it still has the name after Herald restarts.
+        if hosted {
+            let saved = spec::state_dir().and_then(|dir| {
+                HostSpec::rename(&HostPaths::new(&dir, id.as_str()).spec, &name, message)
+            });
+            if let Err(e) = saved {
+                tracing::warn!(session_id = %id, "could not save the session's name: {e:#}");
+            }
+        } else if !session.tmux_pane_id.is_empty() {
+            let pane = session.tmux_pane_id.0.clone();
+            tokio::spawn(async move {
+                let renamed = async {
+                    commands::rename_window(&pane, &name).await?;
+                    commands::set_pane_option(&pane, PANE_UNNAMED_KEY, "").await
+                };
+                if let Err(e) = renamed.await {
+                    tracing::warn!("could not save the session's name: {e:#}");
+                }
+            });
+        }
+    }
+
     /// Start a background process that runs the provider for this session.
-    async fn launch_hosted(
-        &self,
-        nickname: &str,
-        prompt: &str,
-        working_dir: &Path,
-        provider_id: &str,
-        session_id: &SessionId,
-        worktree_path: Option<&Path>,
-    ) -> Result<HostClient> {
-        let provider = self
-            .registry
-            .get_by_id(provider_id)
-            .ok_or_else(|| anyhow::anyhow!("unknown provider: {}", provider_id))?;
-        let cwd = worktree_path.unwrap_or(working_dir);
-        let command = provider.launch_command(cwd, prompt)?;
-        let spec = HostSpec {
-            session_id: session_id.to_string(),
-            nickname: nickname.to_string(),
-            prompt: prompt.to_string(),
-            provider_id: provider_id.to_string(),
-            working_dir: working_dir.to_path_buf(),
-            worktree_path: worktree_path.map(Path::to_path_buf),
-            program: command.program,
-            args: command.args,
-            cwd: cwd.to_path_buf(),
-            cols: self.pane_size.0,
-            rows: self.pane_size.1,
-            created_at: HostSpec::now_epoch(),
-        };
+    async fn launch_hosted(&self, spec: HostSpec) -> Result<HostClient> {
+        let session_id = SessionId(spec.session_id.clone());
         let dir = spec::state_dir()?;
         crate::ensure_runtime_dir(&dir)?;
         let paths = HostPaths::new(&dir, session_id.as_str());
-        let notify = self.notifier(session_id);
+        let notify = self.notifier(&session_id);
         tokio::task::spawn_blocking(move || client::launch(&spec, &paths, notify)).await?
     }
 
@@ -355,6 +362,7 @@ impl SessionManager {
                 spec.working_dir.clone(),
                 spec.provider_id.clone(),
             );
+            session.unnamed = spec.unnamed;
             session.created_at = spec.created_instant();
             if spec.worktree_path.is_some() {
                 session.repo_path = crate::worktree::git_toplevel(&spec.working_dir).await.ok();
@@ -498,13 +506,13 @@ impl SessionManager {
         // Tab delimiter is safe even when a nickname contains spaces; a
         // working_dir containing a literal tab would break parsing, but
         // tabs in filesystem paths are extraordinarily rare.
-        let format = "#{pane_id}\t#{window_name}\t#{@herald_session_id}\t#{@herald_provider_id}\t#{@herald_working_dir}\t#{@herald_worktree_path}\t#{pane_current_command}";
+        let format = "#{pane_id}\t#{window_name}\t#{@herald_session_id}\t#{@herald_provider_id}\t#{@herald_working_dir}\t#{@herald_worktree_path}\t#{@herald_unnamed}\t#{pane_current_command}";
         let panes = commands::list_panes(TMUX_SESSION_NAME, format).await?;
 
         let mut discovered = Vec::new();
         for line in panes {
-            let parts: Vec<&str> = line.splitn(7, '\t').collect();
-            if parts.len() < 7 || parts[2].is_empty() {
+            let parts: Vec<&str> = line.splitn(8, '\t').collect();
+            if parts.len() < 8 || parts[2].is_empty() {
                 continue;
             }
             let pane_id = PaneId(parts[0].to_string());
@@ -513,7 +521,8 @@ impl SessionManager {
             let provider_id = parts[3];
             let working_dir_raw = parts[4];
             let worktree_raw = parts[5];
-            let command = parts[6];
+            let unnamed = !parts[6].is_empty();
+            let command = parts[7];
 
             if command == TMUX_SESSION_NAME {
                 tracing::info!(pane_id = %pane_id, "skipping herald's own pane");
@@ -555,6 +564,7 @@ impl SessionManager {
                 working_dir,
                 provider_id.to_string(),
             );
+            session.unnamed = unnamed;
             session.tmux_pane_id = pane_id;
             session.worktree_path = worktree_path;
             session.repo_path = repo_path;

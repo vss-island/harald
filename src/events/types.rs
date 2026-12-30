@@ -18,6 +18,9 @@ pub struct HookEvent {
     /// Only on `Notification` events.
     #[serde(default)]
     pub notification_type: Option<String>,
+    /// What the user wrote, only on `UserPromptSubmit` events.
+    #[serde(default)]
+    pub prompt: Option<String>,
 }
 
 impl HookEvent {
