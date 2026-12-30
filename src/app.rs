@@ -30,8 +30,11 @@ use crate::tui::dialogs::{DialogField, DialogKeyLabels, DialogTarget, NewSession
 use crate::tui::layout;
 use crate::tui::main_area::{HostedArea, MainArea};
 use crate::tui::publish::{Progress, PublishDialog};
-use crate::tui::sidebar::{Sidebar, SidebarTarget};
+use crate::tui::sidebar::{ProjectGroup, Sidebar, SidebarTarget};
 use crate::tui::status_bar::StatusBar;
+
+/// How long the user stops typing before keys count as commands again.
+const TYPING_PAUSE: Duration = Duration::from_secs(1);
 
 /// Which part of the UI has keyboard focus.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -182,6 +185,9 @@ pub struct App {
     pub captured_content: Option<String>,
     /// Session ID pending kill (processed async in the event loop)
     pub pending_kill: Option<SessionId>,
+    /// When the user last typed after a session failed to start. What they type
+    /// is meant for that session, so it must not work as commands here.
+    typing_ahead: Option<Instant>,
     /// Shown in the status bar until the next key press.
     error: Option<String>,
     /// Channel for sending events into the main loop (used to spawn hook listeners)
@@ -224,6 +230,7 @@ impl App {
             projects: Projects::default(),
             project: std::env::current_dir().unwrap_or_default(),
             pending_launch: None,
+            typing_ahead: None,
             diff: None,
             publish: None,
             publish_runs: 0,
@@ -380,8 +387,20 @@ impl App {
             .then_some((self.pane_area.x + x, self.pane_area.y + y))
     }
 
+    /// Whether to ignore input, because the user is still writing to a session
+    /// that did not start. That ends with a pause.
+    fn is_typing_ahead(&mut self) -> bool {
+        let now = Instant::now();
+        let ignore = self.typing_ahead.is_some_and(|last| now - last < TYPING_PAUSE);
+        self.typing_ahead = ignore.then_some(now);
+        ignore
+    }
+
     /// Handle pasted text.
     pub fn handle_paste(&mut self, text: &str) {
+        if self.is_typing_ahead() {
+            return;
+        }
         self.last_keypress = Instant::now();
         match self.focus {
             Focus::Sidebar => {}
@@ -433,6 +452,9 @@ impl App {
     /// When sidebar is focused, keys control herald (n/x/q/j/k/Enter/etc).
     /// Ctrl-C only quits herald from the sidebar — in the main area it goes to Claude.
     pub async fn handle_key(&mut self, key: KeyEvent) {
+        if self.is_typing_ahead() {
+            return;
+        }
         self.error = None;
         self.last_keypress = Instant::now();
 
@@ -458,12 +480,14 @@ impl App {
                 let count = self.session_manager.session_count();
                 if count > 0 {
                     self.sidebar_index = (self.sidebar_index + 1) % count;
+                    self.use_selected_project();
                 }
             }
             SidebarAction::MoveUp => {
                 let count = self.session_manager.session_count();
                 if count > 0 {
                     self.sidebar_index = (self.sidebar_index + count - 1) % count;
+                    self.use_selected_project();
                 }
             }
             SidebarAction::SelectSession => {
@@ -501,16 +525,22 @@ impl App {
 
     /// Show a session, and make its project the one for new sessions.
     fn open_session(&mut self, id: SessionId) {
-        if let Some(session) = self.session_manager.get(&id) {
+        self.active_session_id = Some(id);
+        self.select_active_session();
+        self.use_selected_project();
+        self.captured_content = None;
+        self.scroll_offset = 0;
+        self.focus = Focus::MainArea;
+    }
+
+    /// Start new sessions where the selected session works.
+    fn use_selected_project(&mut self) {
+        let id = self.session_ids().get(self.sidebar_index).cloned();
+        if let Some(session) = id.and_then(|id| self.session_manager.get(&id)) {
             if session.working_dir.is_dir() {
                 self.project = session.working_dir.clone();
             }
         }
-        self.active_session_id = Some(id);
-        self.select_active_session();
-        self.captured_content = None;
-        self.scroll_offset = 0;
-        self.focus = Focus::MainArea;
     }
 
     /// Remember projects in this file, and choose the one to start with.
@@ -626,18 +656,13 @@ impl App {
         let Some(launch) = self.pending_launch.take() else { return };
         tracing::info!(?launch, "launching new session");
         self.dialog.starting = false;
-        let launched = match resolve_dir(&launch.project.to_string_lossy()) {
-            Ok(_) => {
-                self.session_manager
-                    .launch(
-                        launch.name.as_deref(),
-                        &launch.project,
-                        &launch.provider_id,
-                        launch.worktree,
-                    )
-                    .await
-            }
-            Err(e) => Err(e),
+        let launched = if launch.project.is_dir() {
+            let name = launch.name.as_deref();
+            self.session_manager
+                .launch(name, &launch.project, &launch.provider_id, launch.worktree)
+                .await
+        } else {
+            Err(anyhow::anyhow!("Not a directory: {:?}", launch.project))
         };
         let id = match launched {
             Ok(id) => id,
@@ -646,6 +671,7 @@ impl App {
                 // One line, because git explains itself on several.
                 let message = format!("{e:#}").replace('\n', " ");
                 self.error = Some(format!("Not started: {message}"));
+                self.typing_ahead = Some(Instant::now());
                 return;
             }
         };
@@ -926,9 +952,14 @@ impl App {
         let at = Position::new(mouse.column, mouse.row);
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
-                self.error = None;
+                let error = self.error.take().is_some();
                 self.last_keypress = Instant::now();
-                self.click(at, mouse).await;
+                let status =
+                    layout::split_content_status(layout::split_main_sidebar(self.screen_area).0).1;
+                // An error covers the hints. Clicking it only dismisses it.
+                if !(error && status.contains(at)) {
+                    self.click(at, mouse).await;
+                }
             }
             MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left)
                 if self.mouse_held =>
@@ -962,13 +993,19 @@ impl App {
                         self.open_session(id);
                     }
                 }
-                Some(SidebarTarget::Button(index)) => {
+                Some(SidebarTarget::Group(index)) => {
+                    if let Some((project, _)) = self.projects_with_sessions().into_iter().nth(index)
+                    {
+                        self.flush_key_batch();
+                        self.leave_diff();
+                        self.project = project;
+                        self.new_session();
+                    }
+                }
+                Some(SidebarTarget::Button) => {
                     self.flush_key_batch();
                     self.leave_diff();
-                    match index {
-                        0 => self.new_session(),
-                        _ => self.open_new_session_dialog(),
-                    }
+                    self.open_new_session_dialog();
                 }
                 None => {}
             }
@@ -988,7 +1025,13 @@ impl App {
                 Some(HintAction::MainArea(key)) if self.focus == Focus::MainArea => {
                     self.handle_main_area_key(key).await;
                 }
-                Some(HintAction::Diff(key)) => self.handle_diff_key(key),
+                Some(HintAction::Diff(key)) => {
+                    // Not a key for the comment being written.
+                    if let Some(view) = &mut self.diff {
+                        view.finish_comment(true);
+                    }
+                    self.handle_diff_key(key);
+                }
                 Some(HintAction::MainArea(_) | HintAction::KeyOnly) | None => {}
             }
         } else if self.pane_area.contains(at) {
@@ -1365,6 +1408,7 @@ impl App {
             self.active_session_id = Some(entry.session_id.clone());
             if let Some(idx) = self.session_ids().iter().position(|id| id == &entry.session_id) {
                 self.sidebar_index = idx;
+                self.use_selected_project();
             }
             self.focus = Focus::MainArea;
         }
@@ -1382,11 +1426,27 @@ impl App {
         }
     }
 
-    /// Session IDs in the order of the sidebar: new ones go to the end.
-    fn session_ids(&self) -> Vec<SessionId> {
+    /// Projects and their sessions, both in the order they were started. The
+    /// current project is always there.
+    fn projects_with_sessions(&self) -> Vec<(PathBuf, Vec<SessionId>)> {
         let mut sessions: Vec<_> = self.session_manager.sessions().collect();
         sessions.sort_by_key(|s| (s.created_at, &s.id.0));
-        sessions.into_iter().map(|s| s.id.clone()).collect()
+        let mut projects: Vec<(PathBuf, Vec<SessionId>)> = Vec::new();
+        for session in sessions {
+            match projects.iter_mut().find(|(path, _)| *path == session.working_dir) {
+                Some((_, ids)) => ids.push(session.id.clone()),
+                None => projects.push((session.working_dir.clone(), vec![session.id.clone()])),
+            }
+        }
+        if !projects.iter().any(|(path, _)| *path == self.project) {
+            projects.push((self.project.clone(), Vec::new()));
+        }
+        projects
+    }
+
+    /// Session IDs in the order of the sidebar.
+    fn session_ids(&self) -> Vec<SessionId> {
+        self.projects_with_sessions().into_iter().flat_map(|(_, ids)| ids).collect()
     }
 
     /// Render the full UI.
@@ -1445,24 +1505,40 @@ impl App {
         let ids = self.session_ids();
         let sessions: Vec<_> = ids.iter().filter_map(|id| self.session_manager.get(id)).collect();
         let keys = &self.keybindings.sidebar;
-        let new = if self.pending_launch.is_some() {
-            "Starting…".to_string()
-        } else {
-            let worktree = self.projects.get(&self.project).is_some_and(|p| p.worktree);
-            let how = if worktree { " (worktree)" } else { "" };
-            format!("+ New in {}{how}", projects::folder_name(&self.project))
-        };
-        let buttons = [
-            (new, config::format_key(&keys.new_session[0])),
-            ("+ New in…".to_string(), config::format_key(&keys.new_session_in[0])),
-        ];
+        let projects = self.projects_with_sessions();
+        let groups: Vec<_> = projects
+            .iter()
+            .map(|(path, ids)| {
+                let same = projects.iter().filter(|(p, _)| p.file_name() == path.file_name());
+                let name = if path.as_os_str().is_empty() {
+                    "unknown folder".to_string()
+                } else if same.count() > 1 {
+                    projects::short_path(path)
+                } else {
+                    projects::folder_name(path)
+                };
+                let current = *path == self.project;
+                let mut action = "+".to_string();
+                if self.projects.get(path).is_some_and(|p| p.worktree) {
+                    action.push_str(" worktree");
+                }
+                if current {
+                    action = format!("{action} {}", config::format_key(&keys.new_session[0]));
+                }
+                if self.pending_launch.as_ref().is_some_and(|l| l.project == *path) {
+                    action = "Starting…".to_string();
+                }
+                ProjectGroup { name, action, current, sessions: ids.len() }
+            })
+            .collect();
+        let other_key = config::format_key(&keys.new_session_in[0]);
         let sidebar = Sidebar::new(
             &sessions,
             self.active_session_id.as_ref().map(|id| id.as_str()),
             self.sidebar_index,
             self.focus == Focus::Sidebar,
         );
-        f(sidebar.buttons(&buttons))
+        f(sidebar.groups(&groups).button("+ Other project…", &other_key))
     }
 
     /// Keys shown in the status bar, and what clicking them does.
@@ -1696,6 +1772,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn typing_ahead_of_a_failed_start_does_nothing() {
+        let mut app = make_app();
+        add_fake_session(&mut app, "s1");
+        app.handle_key(KeyEvent::from(KeyCode::Char('n'))).await;
+        app.pending_launch.as_mut().unwrap().project = "/does/not/exist".into();
+        app.process_pending_launch().await;
+        for c in "fix the queue".chars() {
+            app.handle_key(KeyEvent::from(KeyCode::Char(c))).await;
+        }
+        app.handle_paste("x");
+        assert!(app.pending_kill.is_none() && !app.should_quit);
+        assert!(app.error.is_some());
+
+        // After a pause, keys are commands again.
+        app.typing_ahead = Instant::now().checked_sub(TYPING_PAUSE);
+        app.handle_key(KeyEvent::from(KeyCode::Char('x'))).await;
+        assert!(app.pending_kill.is_some());
+    }
+
+    #[tokio::test]
+    async fn clicking_an_error_only_dismisses_it() {
+        let mut app = make_app();
+        app.set_terminal_size(Rect::new(0, 0, 140, 24));
+        for column in 0..98 {
+            app.error = Some("a long error that covers all of the hints in the bar".repeat(3));
+            app.handle_mouse(click(column, 23)).await;
+            assert!(app.pending_launch.is_none() && app.error.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn sessions_are_grouped_by_project() {
+        let mut app = make_app();
+        let dir = tempfile::tempdir().unwrap();
+        for (id, folder) in [("a", "one"), ("b", "two"), ("c", "one")] {
+            let path = dir.path().join(folder);
+            std::fs::create_dir_all(&path).unwrap();
+            add_fake_session(&mut app, id);
+            app.session_manager.get_mut(&sid(id)).unwrap().working_dir = path;
+        }
+        assert_eq!(app.session_ids(), [sid("a"), sid("c"), sid("b")]);
+        // Moving to a session makes its project the current one.
+        for (project, index) in [("one", 1), ("two", 2)] {
+            app.handle_key(KeyEvent::from(KeyCode::Char('j'))).await;
+            assert_eq!((app.sidebar_index, &app.project), (index, &dir.path().join(project)));
+        }
+        // Clicking a project's heading starts a session there.
+        app.set_terminal_size(Rect::new(0, 0, 100, 24));
+        app.handle_mouse(click(75, 1)).await;
+        assert_eq!(app.pending_launch.unwrap().project, dir.path().join("one"));
+    }
+
+    #[tokio::test]
     async fn closing_the_dialog_returns_to_where_it_was_opened() {
         let mut app = make_app();
         for focus in [Focus::Sidebar, Focus::MainArea] {
@@ -1716,7 +1845,8 @@ mod tests {
         // New sessions go to the end, whatever their id.
         assert_eq!(app.session_ids(), [sid("b"), sid("a")]);
         app.set_terminal_size(Rect::new(0, 0, 100, 24));
-        app.handle_mouse(click(75, 2)).await;
+        // Border, project, then the sessions.
+        app.handle_mouse(click(75, 3)).await;
         assert_eq!(app.active_session_id, Some(sid("a")));
         assert_eq!((app.sidebar_index, app.focus), (1, Focus::MainArea));
         assert_eq!(app.project, PathBuf::from("/tmp"));
@@ -1915,6 +2045,32 @@ mod tests {
         app.dialog.open(vec!["/code/herald".into()], std::path::Path::new(""));
         let output = render_app(&app);
         insta::assert_snapshot!(output);
+    }
+
+    #[tokio::test]
+    async fn clicking_a_hint_keeps_the_comment_being_written() {
+        for hint in 0..5 {
+            let dir = tempfile::tempdir().unwrap();
+            crate::diff::load::tests::sh(dir.path(), "git init -q; echo hello > a.txt");
+            let mut app = app_with_events();
+            add_fake_session(&mut app, "s1");
+            app.session_manager.get_mut(&sid("s1")).unwrap().working_dir = dir.path().into();
+            app.handle_key(KeyEvent::from(KeyCode::Char('v'))).await;
+            receive_diff(&mut app).await;
+            app.set_terminal_size(Rect::new(0, 0, 160, 24));
+            for c in "cmy note".chars() {
+                app.handle_key(KeyEvent::from(KeyCode::Char(c))).await;
+            }
+            let column = (0..112)
+                .find(|&x| app.with_status_bar(|bar| bar.hint_at(x)) == Some(hint))
+                .unwrap();
+            app.handle_mouse(click(column, 23)).await;
+            let comments = match &app.diff {
+                Some(view) => view.comments(),
+                None => &app.unsent_comments[&sid("s1")],
+            };
+            assert_eq!(comments[0].text, "my note");
+        }
     }
 
     // ── Scroll tests ────────────────��──────────────────────────

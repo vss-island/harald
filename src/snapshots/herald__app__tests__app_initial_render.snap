@@ -3,7 +3,7 @@ source: src/app.rs
 expression: output
 ---
 ┌ herald ──────────────────────────────────────────────┐┌ Sessions (0) ────────┐
-│                                                      ││                      │
+│                                                      ││ herald           + n │
 │                                                      ││                      │
 │                                                      ││                      │
 │                                                      ││                      │
@@ -23,6 +23,6 @@ expression: output
 │                                                      ││                      │
 │                                                      ││                      │
 │                                                      ││                      │
-│                                                      ││ + New in herald    n │
-└──────────────────────────────────────────────────────┘│ + New in…          N │
+│                                                      ││                      │
+└──────────────────────────────────────────────────────┘│ + Other project…   N │
  herald  SIDEBAR  | 0 sessions | all clear | q:quit n:ne└──────────────────────┘

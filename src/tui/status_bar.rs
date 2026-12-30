@@ -82,6 +82,9 @@ impl<'a> StatusBar<'a> {
 
 impl<'a> Widget for StatusBar<'a> {
     fn render(self, area: Rect, buf: &mut Buffer) {
+        if area.is_empty() {
+            return;
+        }
         buf.set_style(area, Style::default().bg(BG));
         buf.set_line(area.x, area.y, &self.line(), area.width);
     }

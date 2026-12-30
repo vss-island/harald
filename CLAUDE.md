@@ -41,7 +41,7 @@ Herald is a TUI session orchestrator that manages multiple concurrent Claude Cod
 | `src/config.rs` | TOML keybinding config loader (`herald.toml`) |
 | `src/input/batcher.rs` | Keystroke batching — literal keys batched and flushed after 8ms to reduce tmux spawns |
 | `src/input/tmux_keys.rs` | Key-to-tmux escape sequence mapping |
-| `src/tui/sidebar.rs` | Session list widget with status-colored indicators |
+| `src/tui/sidebar.rs` | Session list, grouped by project, with status-colored indicators |
 | `src/tui/dialogs.rs` | Text fields, and the dialog to start a session in another project |
 | `src/tmux/commands.rs` | tmux CLI wrappers |
 | `src/host/server.rs` | Native backend: background process that owns one session's terminal (`herald __host <spec>`) |

@@ -3,9 +3,9 @@ source: src/app.rs
 expression: output
 ---
 ┌ herald ──────────────────────────────────────────────┐┌ Sessions (1) ────────┐
-│                                                      ││ ○ test [starting]    │
-│                                                      ││                      │
-│                                                      ││                      │
+│                                                      ││ tmp                + │
+│                                                      ││  ○ test [ready]      │
+│                                                      ││ herald           + n │
 │                                                      ││                      │
 │ ┌ New Session ─────────────────────────────────────────────────────────────┐ │
 │ │ Project     Type to search, or a path like ~/code                        │ │
@@ -23,6 +23,6 @@ expression: output
 │ └ Up/Down:choose  Tab:options ─────────────────────────────────────────────┘ │
 │                                                      ││                      │
 │                                                      ││                      │
-│                                                      ││ + New in herald    n │
-└──────────────────────────────────────────────────────┘│ + New in…          N │
+│                                                      ││                      │
+└──────────────────────────────────────────────────────┘│ + Other project…   N │
  herald  NEW SESSION  | 1 sessions | all clear | q:quit └──────────────────────┘

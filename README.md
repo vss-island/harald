@@ -51,7 +51,7 @@ cargo build --release
 
 Once Herald is running:
 
-1. Press **`n`**. Claude Code starts right away in the project named at the bottom of the sidebar.
+1. Press **`n`**. Claude Code starts right away in the current project, the one marked `+ n` in the sidebar.
 2. Type your first message. The session is named after it.
 3. To start somewhere else, press **`N`**: search your recent projects or type a path, and press **Enter**. You can also run the session in a new git worktree there.
 4. When a session needs attention, it appears in the main area. Type your response directly.
@@ -74,11 +74,11 @@ Once Herald is running:
 | `x` / `Delete` | Kill selected session |
 | `q` / `Ctrl+c` | Quit Herald (sessions keep running) |
 
-The current project is that of the last session you opened. When Herald starts, it is the folder you started it in, or the last project you used if that folder is not in a git repository. `n` also uses a new worktree if the last session in that project did.
+The sidebar groups sessions by project. The current project is that of the selected session. When Herald starts, it is the folder you started it in, or the last project you used if that folder is not in a git repository. `n` also uses a new worktree if the last session in that project did.
 
 ### Mouse
 
-Click a session to open it, the lines at the bottom of the sidebar to start one, or a key's hint in the status bar to use it. In the changes view, click a line to select it and click it again to comment. The dialogs can be clicked too. Quitting and killing need the keyboard. Hold Shift (Option in iTerm2) to select text with the mouse.
+Click a session to open it, a project's name to start one there, `+ Other project…` to choose another project, or a key's hint in the status bar to use it. In the changes view, click a line to select it and click it again to comment. The dialogs can be clicked too. Quitting and killing need the keyboard. Hold Shift (Option in iTerm2) to select text with the mouse.
 
 ### Main area
 
