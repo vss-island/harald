@@ -20,7 +20,7 @@ pub struct QueueEntry {
 /// - Higher priority events replace lower ones
 /// - Entries persist until resolved (not cleared by focus)
 /// - Same-session errors debounced within 2 seconds
-/// - Re-entry cooldown of 5 seconds per priority tier
+/// - Re-entry within 5 seconds per priority tier is listed, but not reported as a change
 /// - Stale entries (>5 min) can be manually dismissed
 pub struct AttentionQueue {
     entries: HashMap<SessionId, QueueEntry>,
@@ -42,7 +42,8 @@ impl AttentionQueue {
         }
     }
 
-    /// Process a hook event. Returns true if the queue changed.
+    /// Process a hook event. Returns true if the queue changed in a way that may
+    /// switch the user to another session.
     pub fn process_event(&mut self, event: &HookEvent) -> bool {
         self.process_event_at(event, Instant::now())
     }
@@ -77,13 +78,13 @@ impl AttentionQueue {
             return false;
         }
 
-        // Check fairness cooldown
+        // Within the cooldown the session is listed, but does not count as a
+        // change, so that it cannot keep pulling the user to it.
         let tier_key = (event.session_id.clone(), priority);
-        if let Some(&last_time) = self.last_entry_time.get(&tier_key) {
-            if now.duration_since(last_time) < self.fairness_cooldown {
-                return false; // Cooldown not expired
-            }
-        }
+        let cooling = self
+            .last_entry_time
+            .get(&tier_key)
+            .is_some_and(|&last| now.duration_since(last) < self.fairness_cooldown);
 
         // Check debounce for errors
         if priority == Priority::Critical {
@@ -126,8 +127,10 @@ impl AttentionQueue {
                 entered_at: now,
             },
         );
-        self.last_entry_time.insert(tier_key, now);
-        true
+        if !cooling {
+            self.last_entry_time.insert(tier_key, now);
+        }
+        !cooling
     }
 
     /// Try to resolve a permission prompt by matching tool_use_id.
@@ -515,7 +518,7 @@ mod tests {
     // ── Fairness cooldown ──
 
     #[test]
-    fn fairness_cooldown_blocks_rapid_reentry() {
+    fn rapid_reentry_is_listed_but_not_reported() {
         let mut q = AttentionQueue::with_config(
             Duration::ZERO,
             Duration::from_secs(5),
@@ -533,6 +536,7 @@ mod tests {
         // Try to re-enter same tier within cooldown
         let e2 = make_event("s1", HookEventName::PermissionRequest, Some("t2"));
         assert!(!q.process_event_at(&e2, now + Duration::from_secs(2)));
+        assert_eq!(q.len(), 1);
     }
 
     #[test]
