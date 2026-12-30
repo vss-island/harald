@@ -511,11 +511,45 @@ fn a_failed_kill_keeps_the_worktree() {
     sh(home.path(), &format!("kill -CONT {host}"));
     herald.wait_for("stopped");
     herald.send("x");
+    // It may just have ended by itself, because of the first attempt. Then its
+    // worktree is kept, and there is nothing to ask.
+    let question = "y: kill and delete worktree";
+    herald.wait("the end", |text| text.contains(question) || text.contains("Press 'n'"));
+    if herald.text().contains(question) {
+        herald.send("y");
+    }
+    herald.wait_for("Press 'n'");
+    assert_eq!(sh(home.path(), &format!("ps -o pid= -p {program}")), "");
+}
+
+#[test]
+fn killing_a_session_with_a_worktree_asks_first() {
+    let home = home();
+    replace_claude(home.path(), NAMED_CLAUDE);
+    sh(
+        home.path(),
+        "git init -q . && git -c user.name=a -c user.email=a@b commit -q --allow-empty -m x",
+    );
+    let mut herald = Herald::start(home.path());
+    herald.new_session_in_worktree();
+    herald.wait_for("hello");
+    let worktrees = || sh(home.path(), "git worktree list").lines().count();
+    herald.send("\x07");
+    herald.wait_for("SIDEBAR");
+
+    herald.send("x");
+    herald.wait_for("y: kill and delete worktree");
+    herald.send("n");
+    herald.wait_for("q:quit");
+    herald.wait_for("Sessions (1)");
+    assert_eq!(worktrees(), 2);
+
+    herald.send("x");
     herald.wait_for("y: kill and delete worktree");
     herald.send("y");
     herald.wait_for("Press 'n'");
     assert_eq!(worktrees(), 1);
-    assert_eq!(sh(home.path(), &format!("ps -o pid= -p {program}")), "");
+    assert_eq!(sh(home.path(), "git branch --list 'herald/*'"), "");
 }
 
 #[test]
