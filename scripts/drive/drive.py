@@ -57,6 +57,8 @@ class Drive:
                 raise Failure(f"{tool} is not installed")
         binary = Path(binary).resolve() if binary else self.newest_binary()
         self.root.mkdir(mode=0o700)
+        (self.root / "r").mkdir(mode=0o700)
+        (self.root / "t").mkdir()
         home = self.root / "home"
         (home / ".claude").mkdir(parents=True)
         (home / "bin").mkdir()
@@ -86,7 +88,7 @@ class Drive:
             api = subprocess.Popen([sys.executable, str(HERE / "fake_api.py"), str(port_file)],
                                    stdout=log, stderr=log, start_new_session=True)
         cols, rows = size.split("x")
-        self.save({"api": api.pid, "folder": str(folder), "binary": str(binary),
+        self.save({"folder": str(folder), "binary": str(binary),
                    "backend": backend, "cols": cols, "rows": rows})
 
         def ready():
@@ -112,8 +114,6 @@ class Drive:
             "ANTHROPIC_AUTH_TOKEN": "stand-in",
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_AUTOUPDATER": "1",
         }
-        (self.root / "t").mkdir(exist_ok=True)
-        (self.root / "r").mkdir(exist_ok=True, mode=0o700)
         pairs = [f"{k}={v}" for k, v in env.items()]
         self.tmux("-f", "/dev/null", "new-session", "-d", "-x", state["cols"], "-y", state["rows"],
                   "-c", state["folder"], "env", "-i", *pairs, state["binary"], env={**env})
@@ -134,16 +134,14 @@ class Drive:
             return
         # Everything is killed at once: Claude Code writes files when it is asked
         # to end, which would bring the folder back after it is deleted.
-        own = {**os.environ, "TMUX_TMPDIR": str(self.root / "t")}
-        own.pop("TMUX", None)
-        pids = subprocess.run(["tmux", "display", "-p", "#{pid}"], env=own,
-                              capture_output=True, text=True).stdout.split()
-        pids += self.tmux("display", "-p", "#{pid}", check=False).split()
+        # tmux servers are named by their sockets. By TMUX_TMPDIR, tmux could pick
+        # the user's own server instead.
+        pids = []
+        for server in (self.root / "tty", self.root / "t" / f"tmux-{os.getuid()}" / "default"):
+            pids += self.output("tmux", "-S", str(server), "display", "-p", "#{pid}")
         # Session hosts outlive Herald on purpose.
-        pids += subprocess.run(["pgrep", "-f", f"__host {self.root}/s/"],
-                               capture_output=True, text=True).stdout.split()
-        if self.state_file.exists():
-            pids.append(self.state()["api"])
+        pids += self.output("pgrep", "-f", f"__host {self.root}/s/")
+        pids += self.output("pgrep", "-f", f"fake_api.py {self.root}/port")
         for pid in with_descendants({int(p) for p in pids}):
             try:
                 os.kill(pid, signal.SIGKILL)
@@ -206,6 +204,12 @@ class Drive:
             raise Failure("the browser saved no picture; try a name ending in .html")
 
     # ── Plumbing ────────────────────────────────────────────────────
+
+    @staticmethod
+    def output(*command):
+        """The words that a command prints, or none if it fails."""
+        out = subprocess.run(command, capture_output=True, text=True)
+        return out.stdout.split() if out.returncode == 0 else []
 
     def tmux(self, *args, check=True, env=None):
         if not self.root.exists():

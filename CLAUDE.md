@@ -50,7 +50,7 @@ Herald is a TUI session orchestrator that manages multiple concurrent Claude Cod
 
 1. **Session launch** — `SessionManager::launch()` creates a tmux window, writes the hooks to a settings file of its own in the runtime directory, runs `claude --settings <file>`, spawns a `HookListener`
 2. **Event reception** — Claude Code fires hook events → hook script (Python/Bash) forwards via Unix domain socket → `HookListener` deserializes and sends to `AttentionQueue`
-3. **Priority queue** — `AttentionQueue` maintains at most one entry per session, with priority replacement, error debounce (2s), and a cooldown (5s per tier) in which a session is listed but not switched to
+3. **Priority queue** — `AttentionQueue` maintains at most one entry per session, with priority replacement, error debounce (2s), and a cooldown (5s per tier) in which a session is listed but not switched to. Herald switches to an entry at most once
 4. **Rendering** — Event loop (`main.rs`) uses `tokio::select!` over keyboard events, hook events, and render ticks. `App::render()` draws sidebar + main area via ratatui
 
 ### Key Modules

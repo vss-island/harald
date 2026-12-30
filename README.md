@@ -144,7 +144,7 @@ Herald combines three mechanisms:
    | LOW | Session completions | Surface when idle |
    | INFO | Status updates | Sidebar indicator only |
 
-   The queue includes debouncing (2s), a per-session cooldown before Herald switches to the same session again (5s), and stale entry aging (30s visual indicator, 5min expiry).
+   The queue includes debouncing (2s), a per-session cooldown before Herald switches to the same session again (5s; it never switches twice for the same prompt), and stale entry aging (30s visual indicator, 5min expiry).
 
 ## Building from Source
 

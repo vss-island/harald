@@ -73,9 +73,9 @@ def background(d):
     """A session in the background asks for attention, and a click opens it"""
     new_session(d, "first job")
     say(d, "slow: 4")
+    d.wait("first-job [running]")
     sidebar(d)
     new_session(d, "second task")
-    d.wait("first-job [running]")
     d.wait("first-job [done]")
     d.wait("2 need attention")
     d.picture("two-sessions")
@@ -84,16 +84,21 @@ def background(d):
 
 
 def attention(d):
-    """A prompt in the background stays on the attention list until answered"""
+    """A prompt that was left stays on the attention list, and does not pull back"""
     new_session(d)
     say(d, "run: touch made")
     d.wait("Do you want to proceed?")
     sidebar(d)
-    d.wait("1 need attention")
-    # Longer than Herald takes to look for events that it has missed.
-    time.sleep(3)
-    if "1 need attention" not in d.screen():
-        raise Failure(f"the prompt left the attention list:\n{d.screen()}")
+    # Longer than Herald takes to look for events that it has missed, and than it
+    # waits before it opens a session for somebody who does nothing.
+    end = time.monotonic() + 7
+    while time.monotonic() < end:
+        screen = d.screen()
+        if "1 need attention" not in screen:
+            raise Failure(f"the prompt left the attention list:\n{screen}")
+        if "SIDEBAR" not in screen:
+            raise Failure(f"Herald went back to a session that was just left:\n{screen}")
+        time.sleep(0.1)
     d.key("Enter")
     d.wait("TERMINAL")
     approve(d, "Do you want to proceed?")
@@ -226,6 +231,11 @@ def check(args):
         if problem:
             print(problem, flush=True)
         return problem is None
+
+    unknown = set(args.only) - {s.__name__ for s in SCENARIOS}
+    if unknown:
+        print(f"no such scenario: {', '.join(sorted(unknown))}")
+        return 2
 
     # Three at a time, because each one runs a whole Claude Code or two.
     with ThreadPoolExecutor(3) as pool:
