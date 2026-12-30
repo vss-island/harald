@@ -1417,6 +1417,10 @@ impl App {
         if matches!(self.focus, Focus::MainArea | Focus::Diff) {
             return;
         }
+        // The answer to an open question must not be meant for another session.
+        if self.confirming_kill.is_some() {
+            return;
+        }
         // Only auto-switch if user is idle
         if !self.is_idle() {
             return;
@@ -1843,6 +1847,23 @@ mod tests {
         app.handle_key(press('x')).await;
         app.handle_key(press('y')).await;
         assert_eq!(app.pending_kill, Some(sid("s1")));
+    }
+
+    #[tokio::test]
+    async fn no_other_session_comes_up_while_asking_about_a_kill() {
+        let mut app = make_app();
+        for id in ["s1", "s2"] {
+            add_fake_session(&mut app, id);
+        }
+        app.confirming_kill = Some(sid("s1"));
+        app.last_keypress = Instant::now().checked_sub(Duration::from_secs(4)).unwrap();
+        app.handle_hook_event(make_hook("s2", HookEventName::PermissionRequest));
+        assert_eq!(app.focus, Focus::Sidebar);
+
+        // It does once the question is answered.
+        app.confirming_kill = None;
+        app.drain_all_buffers().await;
+        assert_eq!((app.focus, app.active_session_id), (Focus::MainArea, Some(sid("s2"))));
     }
 
     #[tokio::test]
