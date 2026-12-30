@@ -1185,8 +1185,12 @@ impl App {
             }
             self.flush_key_batch();
             // The session on screen may not be the one selected in the sidebar.
+            // If its folder is gone, starting there fails, and says so.
             self.select_active_session();
-            self.use_selected_project();
+            let id = self.active_session_id.as_ref();
+            if let Some(session) = id.and_then(|id| self.session_manager.get(id)) {
+                self.project = session.working_dir.clone();
+            }
             self.new_session();
             return;
         }
@@ -1831,8 +1835,12 @@ mod tests {
         app.handle_key(KeyEvent::new(KeyCode::Char('4'), KeyModifiers::CONTROL)).await;
         assert!(app.pending_launch.is_none());
         app.last_new_session = Instant::now().checked_sub(TYPING_PAUSE);
+        std::fs::remove_dir(dir.path().join("one")).unwrap();
+        app.project = dir.path().join("two");
         app.handle_key(KeyEvent::new(KeyCode::Char('4'), KeyModifiers::CONTROL)).await;
-        assert!(app.pending_launch.is_some());
+        assert_eq!(app.pending_launch.as_ref().unwrap().project, dir.path().join("one"));
+        app.process_pending_launch().await;
+        assert!(app.error.unwrap().contains("Not a directory"));
     }
 
     #[tokio::test]
