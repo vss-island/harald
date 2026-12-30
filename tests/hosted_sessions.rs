@@ -195,13 +195,19 @@ fn ctrl_backslash_starts_a_session_from_inside_one() {
     herald.wait_for("args: --settings");
     herald.send("first\r");
     herald.wait_for("heard: first");
-    herald.send("\x1c");
+    // Once the first has been open for a moment. Holding the key starts only one.
+    std::thread::sleep(Duration::from_millis(1100));
+    for _ in 0..6 {
+        herald.send("\x1c");
+        std::thread::sleep(Duration::from_millis(33));
+    }
     herald.wait("an empty second session", |text| {
         text.contains("args: --settings") && !text.contains("heard: first")
     });
     herald.wait_for("TERMINAL");
     herald.send("second\r");
     herald.wait_for("heard: second");
+    herald.wait_for("Sessions (2)");
 }
 
 #[test]

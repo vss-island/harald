@@ -190,6 +190,10 @@ pub struct App {
     /// When the user last typed after a session failed to start. What they type
     /// is meant for that session, so it must not work as commands here.
     typing_ahead: Option<Instant>,
+    /// When a session last started, or the key for it was last pressed in a
+    /// session. That key works again in the new session, so holding it down
+    /// would start one after another.
+    last_new_session: Option<Instant>,
     /// Shown in the status bar until the next key press.
     error: Option<String>,
     /// Channel for sending events into the main loop (used to spawn hook listeners)
@@ -233,6 +237,7 @@ impl App {
             project: std::env::current_dir().unwrap_or_default(),
             pending_launch: None,
             typing_ahead: None,
+            last_new_session: None,
             diff: None,
             publish: None,
             publish_runs: 0,
@@ -701,6 +706,8 @@ impl App {
         }
         self.dialog.visible = false;
         self.open_session(id);
+        // Keys pressed while it started are handled after this.
+        self.last_new_session = Some(Instant::now());
     }
 
     /// Show what the selected session has changed.
@@ -1171,6 +1178,11 @@ impl App {
         }
 
         if config::key_matches(&key, &self.keybindings.main_area.new_session) {
+            let now = Instant::now();
+            let last = self.last_new_session.replace(now);
+            if last.is_some_and(|last| now - last < TYPING_PAUSE) {
+                return;
+            }
             self.flush_key_batch();
             // The session on screen may not be the one selected in the sidebar.
             self.select_active_session();
@@ -1813,7 +1825,14 @@ mod tests {
         assert!(app.hints()[1].0.contains("C-\\:new"));
 
         app.handle_key(KeyEvent::new(KeyCode::Char('4'), KeyModifiers::CONTROL)).await;
-        assert_eq!(app.pending_launch.unwrap().project, dir.path().join("one"));
+        assert_eq!(app.pending_launch.take().unwrap().project, dir.path().join("one"));
+
+        // Holding the key down does nothing more, until it is released.
+        app.handle_key(KeyEvent::new(KeyCode::Char('4'), KeyModifiers::CONTROL)).await;
+        assert!(app.pending_launch.is_none());
+        app.last_new_session = Instant::now().checked_sub(TYPING_PAUSE);
+        app.handle_key(KeyEvent::new(KeyCode::Char('4'), KeyModifiers::CONTROL)).await;
+        assert!(app.pending_launch.is_some());
     }
 
     #[tokio::test]
