@@ -73,6 +73,23 @@ impl Plan {
 /// What has been done so far. Still readable after the work was stopped.
 pub type Log = Arc<Mutex<Vec<String>>>;
 
+/// Ends the log line of a step that has started and not finished.
+const UNFINISHED: &str = "...";
+
+/// What the log says after the work was stopped.
+pub fn stopped(log: &Log) -> String {
+    let mut text = log.lock().unwrap().join("\n");
+    let note = if text.ends_with(UNFINISHED) {
+        "Stopped. The last step may already have gone through"
+    } else {
+        "Stopped"
+    };
+    if !text.is_empty() {
+        text.push('\n');
+    }
+    text + note
+}
+
 /// A running command and everything it started. Stops them when dropped.
 struct Group(Option<libc::pid_t>);
 
@@ -187,9 +204,8 @@ pub async fn prepare(dir: &Path, title: &str, step: Step) -> Result<Plan> {
     }
 
     // Stage into a copy of the index, so the session's own is left alone.
-    let index = run(git(root).args(["rev-parse", "--git-path", "index"])).await?;
-    let scratch = Scratch::copy(&root.join(index)).await?;
-    plan.skipped = stage(root, Some(&scratch.0)).await?;
+    let scratch;
+    (scratch, plan.skipped) = stage_in_scratch(root).await?;
     let in_scratch = || {
         let mut cmd = git(root);
         cmd.env("GIT_INDEX_FILE", &scratch.0);
@@ -213,19 +229,36 @@ pub async fn prepare(dir: &Path, title: &str, step: Step) -> Result<Plan> {
 pub async fn publish(plan: &Plan, source_repo: Option<&Path>, log: &Log) -> Result<()> {
     let root = &plan.root;
     let done = |what: String| log.lock().unwrap().push(what);
+    // For steps that can take effect elsewhere even if they are stopped.
+    let start = |what: String| done(format!("{what}{UNFINISHED}"));
+    let finish = |what: String| *log.lock().unwrap().last_mut().unwrap() = what;
     const CHANGED: &str = "the session changed something in the meantime. Please look again";
 
     if position(root).await != (plan.branch.clone(), plan.head.clone()) {
         anyhow::bail!(CHANGED);
     }
     if !plan.files.is_empty() {
-        stage(root, None).await?;
-        if run(git(root).arg("write-tree")).await? != plan.tree {
+        // Compare in a copy of the index first. A refusal must not leave
+        // things staged that the session would then commit.
+        let (scratch, _) = stage_in_scratch(root).await?;
+        let mut tree = git(root);
+        tree.env("GIT_INDEX_FILE", &scratch.0).arg("write-tree");
+        if run(&mut tree).await? != plan.tree {
             anyhow::bail!(CHANGED);
         }
+        stage(root, None).await?;
         run(git(root).args(["commit", "--quiet", "--message", &plan.title])).await?;
         let id = run(git(root).args(["rev-parse", "--short", "HEAD"])).await?;
         done(format!("Committed {id}"));
+        // A commit hook or the session may have added to it.
+        if run(git(root).args(["rev-parse", "HEAD^{tree}"])).await? != plan.tree {
+            const DIFFERENT: &str = "The commit differs from what was shown. A commit hook or \
+                                     the session changed it";
+            if plan.step >= Step::Push {
+                anyhow::bail!("{DIFFERENT}. Nothing was pushed. Please look again");
+            }
+            done(DIFFERENT.to_string());
+        }
     }
     let Some(branch) = plan.branch.as_deref().filter(|_| plan.step >= Step::Push) else {
         return Ok(());
@@ -234,16 +267,26 @@ pub async fn publish(plan: &Plan, source_repo: Option<&Path>, log: &Log) -> Resu
     // Name both sides in full. Otherwise the user's settings can send the
     // branch to another one, even to main.
     let refspec = format!("refs/heads/{branch}:refs/heads/{branch}");
+    start(format!("Pushing {branch}"));
     run(git(root).args(["push", "--set-upstream", "origin", &refspec]))
         .await
         .context("could not push")?;
-    done(format!("Pushed {branch}"));
+    finish(format!("Pushed {branch}"));
 
     if let Some(repo) = &plan.repo {
+        start("Opening a pull request".to_string());
         let url = pull_request(root, repo, source_repo, branch, &plan.title).await;
-        done(url.context("could not open a pull request")?);
+        finish(url.context("could not open a pull request")?);
     }
     Ok(())
+}
+
+/// Stage into a copy of the index. Also returns how much was skipped.
+async fn stage_in_scratch(root: &Path) -> Result<(Scratch, usize)> {
+    let index = run(git(root).args(["rev-parse", "--git-path", "index"])).await?;
+    let scratch = Scratch::copy(&root.join(index)).await?;
+    let skipped = stage(root, Some(&scratch.0)).await?;
+    Ok((scratch, skipped))
 }
 
 /// The current branch and commit, where there are any.
@@ -432,9 +475,45 @@ mod tests {
         let (_dir, wt) = worktree();
         let plan = prepare(&wt, "t", Step::Commit).await.unwrap();
         sh(&wt, "echo SECRET > .env");
+        let before = sh(&wt, "git status --porcelain");
         let err = publish(&plan, None, &Log::default()).await.unwrap_err();
         assert!(err.to_string().contains("look again"), "{err}");
         assert_eq!(sh(&wt, "git log --format=%s"), "first\n");
+        assert_eq!(sh(&wt, "git status --porcelain"), before, "refusing staged something");
+    }
+
+    #[tokio::test]
+    async fn does_not_push_what_a_commit_hook_added() {
+        let (dir, wt) = worktree();
+        sh(
+            dir.path(),
+            "printf '#!/bin/sh\ndate +%%N > made; git add made\n' > .git/hooks/pre-commit
+             chmod +x .git/hooks/pre-commit",
+        );
+        let err = refusal(&wt, Step::Push).await;
+        assert!(err.starts_with("Committed ") && err.contains("Nothing was pushed"), "{err}");
+        sh(&wt, "! git -C ../remote.git rev-parse --verify --quiet herald/x");
+
+        // The commit is listed on the next look, and can then be pushed.
+        let plan = prepare(&wt, "t", Step::Push).await.unwrap();
+        assert!(plan.files.is_empty());
+        assert_eq!(plan.earlier_commits, ["t"]);
+        publish(&plan, None, &Log::default()).await.unwrap();
+
+        // Without a push it is only mentioned.
+        sh(&wt, "echo three >> a.txt");
+        let done = go(&wt, "t", Step::Commit).await.unwrap();
+        assert!(done.contains("differs from what was shown"), "{done}");
+    }
+
+    #[test]
+    fn stopping_says_when_a_step_may_have_worked() {
+        let log = Log::default();
+        assert_eq!(stopped(&log), "Stopped");
+        log.lock().unwrap().push("Committed 1".into());
+        assert_eq!(stopped(&log), "Committed 1\nStopped");
+        log.lock().unwrap().push(format!("Pushing x{UNFINISHED}"));
+        assert!(stopped(&log).ends_with("may already have gone through"));
     }
 
     #[tokio::test]
