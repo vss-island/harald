@@ -281,8 +281,10 @@ fn changes_become_a_pull_request() {
     let gh = home.path().join("bin/gh");
     std::fs::write(
         &gh,
-        "#!/bin/sh\n[ \"$2\" = list ] && exit\necho \"$*\" > \"$HOME/gh-args\"\n\
-         echo https://example.com/pull/1\n",
+        "#!/bin/sh\ncase \"$1 $2\" in\n\
+         'repo view') echo 'https://example.com/a/b PRIVATE';;\n\
+         'pr create') echo \"$*\" > \"$HOME/gh-args\"; echo https://example.com/a/b/pull/1;;\n\
+         esac\n",
     )
     .unwrap();
     std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -311,8 +313,12 @@ fn changes_become_a_pull_request() {
     herald.send("P");
     herald.wait_for("Publish Changes");
     herald.send(" now\x1b[A\r");
-    herald.wait_for("Opened https://example.com/pull/1");
+    herald.wait_for("on example.com/a/b (private)");
+    herald.wait_for("A made.txt");
+    herald.send("\r");
+    herald.wait_for("Opened https://example.com/a/b/pull/1");
     let args = std::fs::read_to_string(home.path().join("gh-args")).unwrap();
+    assert!(args.contains("--repo example.com/a/b --head herald/demo-"), "{args}");
     assert!(args.contains("--title add a file now --body - add a file now --base main"), "{args}");
     herald.send("\r");
     herald.wait_for("No changes");

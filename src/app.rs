@@ -138,6 +138,7 @@ pub struct App {
     diff: Option<DiffView>,
     /// Drawn over the diff view.
     publish: Option<PublishDialog>,
+    publish_runs: u64,
     /// Comments that were not sent before their diff view was closed.
     unsent_comments: HashMap<SessionId, Vec<Comment>>,
     pub last_keypress: Instant,
@@ -181,6 +182,7 @@ impl App {
             dialog: NewSessionDialog::default(),
             diff: None,
             publish: None,
+            publish_runs: 0,
             unsent_comments: HashMap::new(),
             last_keypress: Instant::now(),
             should_quit: false,
@@ -584,37 +586,62 @@ impl App {
         };
         let busy = matches!(session.status, SessionStatus::Running { .. });
         self.publish = Some(PublishDialog::new(id, suggestion, busy));
+        self.load_diff();
     }
 
-    fn start_publish(&mut self) {
+    /// Find out what publishing would do, to show it first.
+    fn check_publish(&mut self) {
         let (Some(dialog), Some(tx)) = (&mut self.publish, &self.event_tx) else { return };
         let title = dialog.title.text.trim().to_string();
         if title.is_empty() {
             self.error = Some("The commit needs a title".to_string());
             return;
         }
-        let id = dialog.session_id.clone();
-        let Some(session) = self.session_manager.get(&id) else { return };
+        let Some(session) = self.session_manager.get(&dialog.session_id) else { return };
         let dir = session.worktree_path.clone().unwrap_or_else(|| session.working_dir.clone());
-        let source = session.repo_path.clone();
-        let (step, tx) = (dialog.step(), tx.clone());
+        self.publish_runs += 1;
+        let (step, tx, run) = (dialog.step(), tx.clone(), self.publish_runs);
         let task = tokio::spawn(async move {
-            let result = publish::publish(&dir, source.as_deref(), &title, step)
-                .await
-                .map_err(|e| format!("{e:#}"));
-            let _ = tx.send(crate::AppEvent::Published { id, result });
+            let result =
+                publish::prepare(&dir, &title, step).await.map_err(|e| format!("{e:#}"));
+            let _ = tx.send(crate::AppEvent::PublishPlanned { run, result });
         });
-        dialog.progress = Progress::Working(task.abort_handle());
+        dialog.run = run;
+        dialog.progress = Progress::Checking(task.abort_handle());
     }
 
-    pub fn handle_published(&mut self, id: &SessionId, result: Result<String, String>) {
-        if let Some(dialog) = &mut self.publish {
-            // A dialog that was closed and opened again is not waiting for this.
-            if dialog.session_id == *id && matches!(dialog.progress, Progress::Working(_)) {
-                dialog.progress = Progress::Done(result);
-            }
+    pub fn handle_publish_planned(&mut self, run: u64, result: Result<publish::Plan, String>) {
+        if let Some(dialog) = self.publish.as_mut().filter(|d| d.run == run) {
+            dialog.progress = match result {
+                Ok(plan) => Progress::Confirming(plan),
+                Err(message) => Progress::Done(Err(message)),
+            };
         }
-        if self.diff.as_ref().is_some_and(|v| v.session_id == *id) {
+    }
+
+    fn start_publish(&mut self, plan: publish::Plan) {
+        let (Some(dialog), Some(tx)) = (&mut self.publish, &self.event_tx) else { return };
+        let session = self.session_manager.get(&dialog.session_id);
+        let source = session.and_then(|s| s.repo_path.clone());
+        self.publish_runs += 1;
+        let (tx, run, log) = (tx.clone(), self.publish_runs, publish::Log::default());
+        let task_log = log.clone();
+        let task = tokio::spawn(async move {
+            let result = publish::publish(&plan, source.as_deref(), &task_log).await;
+            let done = task_log.lock().unwrap().join("\n");
+            let result = match result {
+                Ok(()) => Ok(done),
+                Err(e) => Err(format!("{done}\n{e:#}").trim().to_string()),
+            };
+            let _ = tx.send(crate::AppEvent::Published { run, result });
+        });
+        dialog.run = run;
+        dialog.progress = Progress::Working(task.abort_handle(), log);
+    }
+
+    pub fn handle_published(&mut self, run: u64, result: Result<String, String>) {
+        if let Some(dialog) = self.publish.as_mut().filter(|d| d.run == run) {
+            dialog.progress = Progress::Done(result);
             self.load_diff();
         }
     }
@@ -622,12 +649,20 @@ impl App {
     fn handle_publish_key(&mut self, key: KeyEvent) {
         let Some(dialog) = &mut self.publish else { return };
         match (&dialog.progress, key.code) {
+            (Progress::Working(..), KeyCode::Esc) => {
+                dialog.stop();
+                // A result that is already on its way must not replace that.
+                dialog.run = 0;
+            }
             (_, KeyCode::Esc) | (Progress::Done(_), KeyCode::Enter) => {
                 self.publish = None;
-                // Stopping part-way may have changed something.
                 self.load_diff();
             }
-            (Progress::Editing, KeyCode::Enter) => self.start_publish(),
+            (Progress::Editing, KeyCode::Enter) => self.check_publish(),
+            (Progress::Confirming(plan), KeyCode::Enter) => {
+                let plan = plan.clone();
+                self.start_publish(plan);
+            }
             (Progress::Editing, KeyCode::Down | KeyCode::Tab) => dialog.next_step(),
             (Progress::Editing, KeyCode::Up | KeyCode::BackTab) => dialog.previous_step(),
             (Progress::Editing, _) => edit_text(&mut dialog.title, &key),

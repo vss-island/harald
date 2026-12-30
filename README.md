@@ -98,7 +98,7 @@ Press `v` in the sidebar to see what a session has changed, new files included. 
 | `s` | Open the session to give it the comments: `Ctrl+s` there puts them in the prompt, ready to submit |
 | `Esc` / `q` / `v` | Close |
 
-`P` commits everything the view shows as uncommitted. It never pushes to the main branch, so use a session with its own worktree for that. Pull requests need the [GitHub CLI](https://cli.github.com) (`gh`), signed in.
+`P` first shows what it is going to commit and where it will go. It never pushes to the remote's main branch, so use a session with its own worktree for that. Pull requests need the [GitHub CLI](https://cli.github.com) (`gh`), signed in.
 
 The keys can be changed under `[keys.diff]` in `herald.toml`.
 

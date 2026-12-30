@@ -81,14 +81,10 @@ pub async fn load(dir: &Path, source_repo: Option<&Path>, scope: Scope) -> Resul
     let scratch = Scratch::copy(&root.join(index)).await?;
     let new_files = list_new_files(&root, Some(&scratch.0)).await?;
     let mut skipped = new_files.skipped;
-    if new_files.count > 0 {
-        let mut add = git(&root);
-        add.env("GIT_INDEX_FILE", &scratch.0);
-        if new_files.add_with(add, &["--intent-to-add"]).await.is_err() {
-            // For example, a file was deleted in the meantime. The changes to
-            // files that git already knows are still worth showing.
-            skipped += new_files.count;
-        }
+    if new_files.count > 0 && new_files.mark(&root, &scratch.0).await.is_err() {
+        // For example, a file was deleted in the meantime. The changes to
+        // files that git already knows are still worth showing.
+        skipped += new_files.count;
     }
 
     let mut child = git(&root)
@@ -119,7 +115,7 @@ pub async fn load(dir: &Path, source_repo: Option<&Path>, scope: Scope) -> Resul
 /// Files that are not in the index and not ignored.
 pub struct NewFiles {
     /// Names that git can add, each ending with a zero byte.
-    names: Vec<u8>,
+    pub names: Vec<u8>,
     pub count: usize,
     /// Entries that git cannot add, such as repositories inside this one and
     /// unreadable files. It refuses to add anything if one is in the list.
@@ -159,30 +155,28 @@ pub async fn list_new_files(root: &Path, index: Option<&Path>) -> Result<NewFile
     Ok(files)
 }
 
-impl NewFiles {
-    /// Add the files, using a prepared `git` command.
-    pub async fn add(&self, git: Command) -> Result<()> {
-        self.add_with(git, &[]).await
-    }
+/// Arguments for `git add` to read names from standard input.
+pub const ADD_NAMES: [&str; 3] = ["add", "--pathspec-from-file=-", "--pathspec-file-nul"];
 
-    async fn add_with(&self, mut git: Command, options: &[&str]) -> Result<()> {
-        let mut child = git
+impl NewFiles {
+    /// Show the files in diffs, without adding their content.
+    async fn mark(&self, root: &Path, index: &Path) -> Result<()> {
+        let mut child = git(root)
+            .env("GIT_INDEX_FILE", index)
             .env("GIT_LITERAL_PATHSPECS", "1")
-            .arg("add")
-            .args(options)
-            .args(["--pathspec-from-file=-", "--pathspec-file-nul"])
+            .args(ADD_NAMES)
+            .arg("--intent-to-add")
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::null())
             .spawn()
             .context("running git add")?;
         let mut stdin = child.stdin.take().context("writing to git add")?;
         // A failed write shows in the exit status.
         let _ = stdin.write_all(&self.names).await;
         drop(stdin);
-        let output = child.wait_with_output().await?;
-        if !output.status.success() {
-            anyhow::bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
+        if !child.wait().await?.success() {
+            anyhow::bail!("git add failed");
         }
         Ok(())
     }
@@ -210,10 +204,10 @@ pub async fn branch_base(root: &Path, source_repo: Option<&Path>) -> Result<(Str
 }
 
 /// A temporary index file, deleted when dropped.
-struct Scratch(PathBuf);
+pub struct Scratch(pub PathBuf);
 
 impl Scratch {
-    async fn copy(index: &Path) -> Result<Self> {
+    pub async fn copy(index: &Path) -> Result<Self> {
         let path = std::env::temp_dir().join(format!("herald-index-{}", uuid::Uuid::new_v4()));
         let scratch = Self(path);
         match tokio::fs::copy(index, &scratch.0).await {

@@ -13,4 +13,4 @@ expression: "draw(&dialog, 60, 12)"
 │ The session is still working. Its files may change.      │
 │                                                          │
 │                                                          │
-└ Enter:go  Up/Down:choose  Esc:cancel ────────────────────┘
+└ Enter:continue  Up/Down:choose  Esc:cancel ──────────────┘

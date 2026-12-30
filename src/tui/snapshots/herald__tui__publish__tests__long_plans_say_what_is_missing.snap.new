@@ -1,0 +1,21 @@
+---
+source: src/tui/publish.rs
+assertion_line: 229
+expression: "draw(&dialog, 60, 16)"
+---
+┌ Publish Changes ─────────────────────────────────────────┐
+│ Goes to herald/x on github.com/a/b (public)              │
+│ The title is visible to everyone who can see that.       │
+│ Title: Fix it                                            │
+│ Also pushes 1 earlier commit:                            │
+│   private work                                           │
+│ Commits 20 files:                                        │
+│   A file0                                                │
+│   A file1                                                │
+│   A file2                                                │
+│   A file3                                                │
+│   A file4                                                │
+│   A file5                                                │
+│   A file6                                                │
+│   …and 13 more                                           │
+└ Enter:go ahead  Esc:cancel ──────────────────────────────┘

@@ -1,12 +1,24 @@
 //! Commits a session's changes, pushes them and opens a pull request.
+//!
+//! This happens in two parts, so that the user sees what will leave their
+//! computer first: `prepare` looks and changes nothing, and `publish` does
+//! what was shown, or stops if anything is different by then.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
+use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
-use super::load::{branch_base, list_new_files, HOOK_SETTINGS};
+use super::load::{branch_base, list_new_files, Scratch, ADD_NAMES};
+
+const HOOK_SETTINGS: &str = ":(glob)**/.claude/settings.local.json";
+const WITHOUT_HOOK_SETTINGS: &str = super::load::HOOK_SETTINGS;
+/// How long a stopped command gets to clean up after itself.
+const STOP_GRACE: Duration = Duration::from_secs(3);
 
 /// How far to go. Each step includes the ones before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd)]
@@ -16,20 +28,78 @@ pub enum Step {
     PullRequest,
 }
 
+/// What `publish` is going to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plan {
+    pub title: String,
+    pub step: Step,
+    /// Files to commit, each with a letter for the kind of change. New ones
+    /// come first.
+    pub files: Vec<String>,
+    /// New files and folders that git cannot add.
+    pub skipped: usize,
+    /// Titles of commits that already exist here and will be pushed too.
+    pub earlier_commits: Vec<String>,
+    /// Where it goes, if it leaves this computer.
+    pub target: Option<String>,
+    root: PathBuf,
+    branch: Option<String>,
+    /// The repository for the pull request, as `gh` wants it.
+    repo: Option<String>,
+    head: Option<String>,
+    /// Identifies the exact content that will be committed.
+    tree: String,
+}
+
+#[cfg(test)]
+impl Plan {
+    pub fn example() -> Self {
+        Self {
+            title: "Fix it".into(),
+            step: Step::PullRequest,
+            files: Vec::new(),
+            skipped: 0,
+            earlier_commits: Vec::new(),
+            target: Some("herald/x on github.com/a/b (public)".into()),
+            root: PathBuf::new(),
+            branch: None,
+            repo: None,
+            head: None,
+            tree: String::new(),
+        }
+    }
+}
+
+/// What has been done so far. Still readable after the work was stopped.
+pub type Log = Arc<Mutex<Vec<String>>>;
+
+/// A running command and everything it started. Stops them when dropped.
+struct Group(Option<libc::pid_t>);
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        let Some(pid) = self.0 else { return };
+        // git removes its lock files on SIGTERM, but cannot on SIGKILL.
+        // SAFETY: plain signal calls to a group this process started.
+        unsafe { libc::killpg(pid, libc::SIGTERM) };
+        std::thread::spawn(move || {
+            std::thread::sleep(STOP_GRACE);
+            unsafe { libc::killpg(pid, libc::SIGKILL) };
+        });
+    }
+}
+
 /// A command that acts for the user, unlike the ones that only read.
 fn command(program: &str, dir: &Path) -> Command {
     let mut cmd = Command::new(program);
-    cmd.current_dir(dir)
-        .stdin(Stdio::null())
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GH_PROMPT_DISABLED", "1")
-        .kill_on_drop(true);
+    cmd.current_dir(dir).env("GIT_TERMINAL_PROMPT", "0").env("GH_PROMPT_DISABLED", "1");
     crate::with_user_umask(cmd.as_std_mut());
     // SAFETY: `setsid` is safe to call between fork and exec.
     unsafe {
         cmd.pre_exec(|| {
             // Without a terminal, a password prompt fails instead of drawing
-            // over Herald and waiting for an answer.
+            // over Herald and waiting for an answer. This also puts the
+            // command in its own process group.
             libc::setsid();
             Ok(())
         });
@@ -37,15 +107,31 @@ fn command(program: &str, dir: &Path) -> Command {
     cmd
 }
 
+fn git(dir: &Path) -> Command {
+    command("git", dir)
+}
+
 /// Run a command and return what it prints.
 async fn run(cmd: &mut Command) -> Result<String> {
+    run_with_input(cmd, &[]).await
+}
+
+async fn run_with_input(cmd: &mut Command, input: &[u8]) -> Result<String> {
     let program = cmd.as_std().get_program().to_string_lossy().into_owned();
-    let output = match cmd.output().await {
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = match cmd.spawn() {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             anyhow::bail!("{program} is not installed")
         }
-        output => output.with_context(|| format!("running {program}"))?,
+        child => child.with_context(|| format!("running {program}"))?,
     };
+    let mut group = Group(child.id().map(|pid| pid as libc::pid_t));
+    let mut stdin = child.stdin.take().context("writing to a command")?;
+    // A failed write shows in the exit status.
+    let _ = stdin.write_all(input).await;
+    drop(stdin);
+    let output = child.wait_with_output().await?;
+    group.0 = None;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -56,100 +142,203 @@ async fn run(cmd: &mut Command) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-/// Do every step up to `step`, and say what was done.
-///
-/// `source_repo` is the checkout a session's worktree was made from.
-pub async fn publish(
-    dir: &Path,
-    source_repo: Option<&Path>,
-    title: &str,
-    step: Step,
-) -> Result<String> {
-    let git = |root: &Path| command("git", root);
-    let root = PathBuf::from(run(git(dir).args(["rev-parse", "--show-toplevel"])).await?);
+fn lines(text: String) -> Vec<String> {
+    text.lines().map(str::to_string).collect()
+}
 
-    // Check what can be checked before changing anything.
-    let branch = run(git(&root).args(["symbolic-ref", "--short", "--quiet", "HEAD"])).await.ok();
-    if step >= Step::Push {
-        let branch = branch.as_deref().context("the session is not on a branch")?;
-        if run(git(&root).args(["remote", "get-url", "origin"])).await.is_err() {
-            anyhow::bail!("the repository has no remote named origin");
-        }
-        if is_main_branch(&root, branch).await {
-            anyhow::bail!("not pushing straight to {branch}. Use a session with its own worktree");
-        }
-    }
+/// Work out what publishing would do, without changing anything.
+pub async fn prepare(dir: &Path, title: &str, step: Step) -> Result<Plan> {
+    let root = PathBuf::from(run(git(dir).args(["rev-parse", "--show-toplevel"])).await?);
     if !run(git(&root).args(["ls-files", "--unmerged"])).await?.is_empty() {
         anyhow::bail!("there are merge conflicts to resolve first");
     }
+    let (branch, head) = position(&root).await;
 
-    let mut done = Vec::new();
-    match commit(&root, title).await? {
-        Some(summary) => done.push(summary),
-        None if step == Step::Commit => anyhow::bail!("there is nothing to commit"),
-        None => {}
+    let mut plan = Plan {
+        title: title.to_string(),
+        step,
+        files: Vec::new(),
+        skipped: 0,
+        earlier_commits: Vec::new(),
+        target: None,
+        root,
+        branch,
+        repo: None,
+        head,
+        tree: String::new(),
+    };
+    let root = &plan.root;
+    if step >= Step::Push {
+        let branch = plan.branch.as_deref().context("the session is not on a branch")?;
+        let Ok(url) = run(git(root).args(["remote", "get-url", "--push", "origin"])).await else {
+            anyhow::bail!("the repository has no remote named origin");
+        };
+        refuse_main_branch(root, branch).await?;
+        plan.target = Some(format!("{branch} on {}", without_password(&url)));
+        if step == Step::PullRequest {
+            let (repo, label) = github_repo(root, &url).await?;
+            plan.target = Some(format!("{branch} on {label}"));
+            plan.repo = Some(repo);
+        }
+        if plan.head.is_some() {
+            let unpushed = ["log", "--format=%s", "HEAD", "--not", "--remotes=origin"];
+            plan.earlier_commits = lines(run(git(root).args(unpushed)).await?);
+        }
     }
-    let Some(branch) = branch.filter(|_| step >= Step::Push) else {
-        return Ok(done.join("\n"));
+
+    // Stage into a copy of the index, so the session's own is left alone.
+    let index = run(git(root).args(["rev-parse", "--git-path", "index"])).await?;
+    let scratch = Scratch::copy(&root.join(index)).await?;
+    plan.skipped = stage(root, Some(&scratch.0)).await?;
+    let in_scratch = || {
+        let mut cmd = git(root);
+        cmd.env("GIT_INDEX_FILE", &scratch.0);
+        cmd
+    };
+    plan.tree = run(in_scratch().arg("write-tree")).await?;
+    let mut list = in_scratch();
+    list.args(["-c", "core.quotePath=false", "diff", "--cached", "--name-status", "--no-renames"]);
+    plan.files = lines(run(&mut list).await?.replace('\t', " "));
+    plan.files.sort_by_key(|f| !f.starts_with('A'));
+
+    if plan.files.is_empty() && step == Step::Commit {
+        anyhow::bail!("there is nothing to commit");
+    }
+    Ok(plan)
+}
+
+/// Do what was planned. Every finished step is added to `log`.
+///
+/// `source_repo` is the checkout a session's worktree was made from.
+pub async fn publish(plan: &Plan, source_repo: Option<&Path>, log: &Log) -> Result<()> {
+    let root = &plan.root;
+    let done = |what: String| log.lock().unwrap().push(what);
+    const CHANGED: &str = "the session changed something in the meantime. Please look again";
+
+    if position(root).await != (plan.branch.clone(), plan.head.clone()) {
+        anyhow::bail!(CHANGED);
+    }
+    if !plan.files.is_empty() {
+        stage(root, None).await?;
+        if run(git(root).arg("write-tree")).await? != plan.tree {
+            anyhow::bail!(CHANGED);
+        }
+        run(git(root).args(["commit", "--quiet", "--message", &plan.title])).await?;
+        let id = run(git(root).args(["rev-parse", "--short", "HEAD"])).await?;
+        done(format!("Committed {id}"));
+    }
+    let Some(branch) = plan.branch.as_deref().filter(|_| plan.step >= Step::Push) else {
+        return Ok(());
     };
 
-    let pushed = run(git(&root).args(["push", "--set-upstream", "origin", &branch])).await;
-    pushed.map_err(|e| after(&done, "could not push", e))?;
-    done.push(format!("Pushed {branch}"));
+    // Name both sides in full. Otherwise the user's settings can send the
+    // branch to another one, even to main.
+    let refspec = format!("refs/heads/{branch}:refs/heads/{branch}");
+    run(git(root).args(["push", "--set-upstream", "origin", &refspec]))
+        .await
+        .context("could not push")?;
+    done(format!("Pushed {branch}"));
 
-    if step == Step::PullRequest {
-        let url = pull_request(&root, source_repo, &branch, title).await;
-        done.push(url.map_err(|e| after(&done, "could not open a pull request", e))?);
+    if let Some(repo) = &plan.repo {
+        let url = pull_request(root, repo, source_repo, branch, &plan.title).await;
+        done(url.context("could not open a pull request")?);
     }
-    Ok(done.join("\n"))
+    Ok(())
 }
 
-/// Say which steps worked before the one that failed.
-fn after(done: &[String], what: &str, error: anyhow::Error) -> anyhow::Error {
-    let done: String = done.iter().map(|d| format!("{d}\n")).collect();
-    anyhow::anyhow!("{done}{what}: {error:#}")
+/// The current branch and commit, where there are any.
+async fn position(root: &Path) -> (Option<String>, Option<String>) {
+    let branch = run(git(root).args(["symbolic-ref", "--short", "--quiet", "HEAD"])).await.ok();
+    let head = run(git(root).args(["rev-parse", "--verify", "--quiet", "HEAD"])).await.ok();
+    (branch, head)
 }
 
-async fn is_main_branch(root: &Path, branch: &str) -> bool {
-    if matches!(branch, "main" | "master") {
-        return true;
+/// Fail if `branch` is the remote's default branch, or if that is unknown.
+async fn refuse_main_branch(root: &Path, branch: &str) -> Result<()> {
+    let answer = run(git(root).args(["ls-remote", "--symref", "origin", "HEAD"]))
+        .await
+        .context("could not reach the remote")?;
+    // The answer has a line like `ref: refs/heads/main<tab>HEAD`, unless the
+    // remote is still empty.
+    let default = answer
+        .lines()
+        .find_map(|l| l.strip_prefix("ref: refs/heads/")?.strip_suffix("\tHEAD"));
+    if default == Some(branch) || matches!(branch, "main" | "master") {
+        anyhow::bail!("not pushing straight to {branch}. Use a session with its own worktree");
     }
-    let head = ["symbolic-ref", "--short", "--quiet", "refs/remotes/origin/HEAD"];
-    run(command("git", root).args(head)).await.is_ok_and(|h| h == format!("origin/{branch}"))
+    if default.is_none() && !answer.is_empty() {
+        anyhow::bail!("could not tell which branch is the remote's main one");
+    }
+    Ok(())
 }
 
-/// Commit all changes, new files included. Returns `None` if there are none.
-async fn commit(root: &Path, title: &str) -> Result<Option<String>> {
-    let git = || command("git", root);
-    run(git().args(["add", "--update", "--", ".", HOOK_SETTINGS])).await?;
-    let new_files = list_new_files(root, None).await?;
+/// Leave out a user name and password that are part of an address.
+fn without_password(url: &str) -> String {
+    match url.split_once("://") {
+        Some((scheme, rest)) => {
+            let end = rest.find('/').unwrap_or(rest.len());
+            let host = rest[..end].rfind('@').map_or(0, |i| i + 1);
+            format!("{scheme}://{}", &rest[host..])
+        }
+        None => url.to_string(),
+    }
+}
+
+/// The GitHub repository at `url`, as `gh --repo` wants it and for the user.
+///
+/// Without this, `gh` may choose the parent project of a fork.
+async fn github_repo(root: &Path, url: &str) -> Result<(String, String)> {
+    let fields = ["--json", "url,visibility", "--jq", ".url + \" \" + .visibility"];
+    let answer = run(command("gh", root).args(["repo", "view", url]).args(fields))
+        .await
+        .context("could not find the GitHub repository")?;
+    let (url, visibility) = answer.split_once(' ').context("unexpected answer from gh")?;
+    let repo = url.trim_start_matches("https://").to_string();
+    let label = format!("{repo} ({})", visibility.to_lowercase());
+    Ok((repo, label))
+}
+
+/// Add all changes, new files included, to the index at `index` or the usual
+/// one. Returns how many new files and folders git cannot add.
+async fn stage(root: &Path, index: Option<&Path>) -> Result<usize> {
+    let git = || {
+        let mut cmd = git(root);
+        if let Some(index) = index {
+            cmd.env("GIT_INDEX_FILE", index);
+        }
+        cmd
+    };
+    run(git().args(["add", "--update", "--", ".", WITHOUT_HOOK_SETTINGS])).await?;
+    // The session may have added Herald's hooks itself.
+    if !run(git().args(["ls-files", "--", HOOK_SETTINGS])).await?.is_empty() {
+        run(git().args(["reset", "--quiet", "--", HOOK_SETTINGS])).await?;
+    }
+    let new_files = list_new_files(root, index).await?;
     if new_files.count > 0 {
-        new_files.add(command("git", root)).await?;
+        let mut add = git();
+        add.env("GIT_LITERAL_PATHSPECS", "1").args(ADD_NAMES);
+        run_with_input(&mut add, &new_files.names).await?;
     }
-    // Fails if something is staged.
-    if run(git().args(["diff", "--cached", "--quiet"])).await.is_ok() {
-        return Ok(None);
-    }
-    run(git().args(["commit", "--quiet", "--message", title])).await?;
-    let id = run(git().args(["rev-parse", "--short", "HEAD"])).await?;
-    let mut summary = format!("Committed {id}");
-    if new_files.skipped > 0 {
-        summary.push_str(" (without some new files or folders that git cannot add)");
-    }
-    Ok(Some(summary))
+    Ok(new_files.skipped)
 }
 
-/// Open a pull request, or find the one that is open. Returns its address.
+/// Open a pull request, or find the one that is open. Says which.
 async fn pull_request(
     root: &Path,
+    repo: &str,
     source_repo: Option<&Path>,
     branch: &str,
     title: &str,
 ) -> Result<String> {
-    let gh = || command("gh", root);
-    let existing = run(gh()
-        .args(["pr", "list", "--state", "open", "--json", "url", "--jq", ".[].url"])
-        .args(["--head", branch]))
+    let gh = |action: &str| {
+        let mut cmd = command("gh", root);
+        cmd.args(["pr", action, "--repo", repo, "--head", branch]);
+        cmd
+    };
+    // Someone's fork can have a branch with the same name.
+    let own = ".[] | select(.isCrossRepository | not) | .url";
+    let existing = run(gh("list")
+        .args(["--state", "open", "--json", "url,isCrossRepository", "--jq", own]))
     .await?;
     if let Some(url) = existing.lines().next() {
         return Ok(format!("Updated {url}"));
@@ -157,15 +346,18 @@ async fn pull_request(
 
     let (base_commit, base_name) = branch_base(root, source_repo).await?;
     let range = format!("{base_commit}..HEAD");
-    let body = run(command("git", root).args(["log", "--reverse", "--format=- %s", &range])).await?;
-    let mut create = gh();
-    create.args(["pr", "create", "--head", branch, "--title", title, "--body", &body]);
-    // A session can start from a branch that only exists here. GitHub's
-    // default branch is the best guess then.
-    let remote_base = format!("refs/remotes/origin/{base_name}");
-    let on_remote = ["rev-parse", "--verify", "--quiet", &remote_base];
-    if base_name != branch && run(command("git", root).args(on_remote)).await.is_ok() {
-        create.args(["--base", &base_name]);
+    let body = run(git(root).args(["log", "--reverse", "--format=- %s", &range])).await?;
+    let mut create = gh("create");
+    create.args(["--title", title, "--body", &body]);
+    // A session can start from a branch that only exists here, or from no
+    // branch at all. GitHub's default branch is the best guess then.
+    let base = base_name.strip_prefix("origin/").unwrap_or(&base_name);
+    let on_remote = format!("refs/remotes/origin/{base}");
+    if base != "HEAD"
+        && base != branch
+        && run(git(root).args(["rev-parse", "--verify", "--quiet", &on_remote])).await.is_ok()
+    {
+        create.args(["--base", base]);
     }
     let output = run(&mut create).await?;
     Ok(format!("Opened {}", output.lines().last().unwrap_or_default()))
@@ -181,7 +373,7 @@ mod tests {
         let dir = repo();
         sh(
             dir.path(),
-            "git init -q --bare remote.git; git remote add origin \"$PWD/remote.git\"
+            "git init -q --bare -b main remote.git; git remote add origin \"$PWD/remote.git\"
              git push -q origin main; git worktree add -q -b herald/x wt HEAD",
         );
         let wt = dir.path().join("wt");
@@ -193,43 +385,118 @@ mod tests {
         (dir, wt)
     }
 
+    async fn go(dir: &Path, title: &str, step: Step) -> Result<String> {
+        let plan = prepare(dir, title, step).await?;
+        let log = Log::default();
+        let result = publish(&plan, None, &log).await;
+        let done = log.lock().unwrap().join("\n");
+        result.map(|()| done.clone()).with_context(|| done)
+    }
+
+    async fn refusal(dir: &Path, step: Step) -> String {
+        format!("{:#}", go(dir, "t", step).await.unwrap_err())
+    }
+
     #[tokio::test]
     async fn commits_everything_except_herald_hooks() {
         let (_dir, wt) = worktree();
-        let done = publish(&wt, None, "my title", Step::Commit).await.unwrap();
-        assert!(done.contains("Committed ") && done.contains("without some new"), "{done}");
+        // The session may have staged things, the hooks included.
+        sh(&wt, "git add a.txt .claude");
+        let before = sh(&wt, "git status --porcelain");
+        let plan = prepare(&wt, "my title", Step::Commit).await.unwrap();
+        assert_eq!(plan.files, ["A *new", "M a.txt", "D sub/b.txt"]);
+        assert_eq!((plan.skipped, &plan.target), (1, &None));
+        assert_eq!(sh(&wt, "git status --porcelain"), before, "looking changed something");
+
+        publish(&plan, None, &Log::default()).await.unwrap();
         let log = sh(&wt, "git log -1 --format=%s --name-status");
         assert_eq!(log, "my title\n\nA\t*new\nM\ta.txt\nD\tsub/b.txt\n");
-        let err = publish(&wt, None, "again", Step::Commit).await.unwrap_err();
-        assert!(err.to_string().contains("nothing to commit"));
+        assert!(wt.join(".claude/settings.local.json").exists());
+        assert!(refusal(&wt, Step::Commit).await.contains("nothing to commit"));
+    }
+
+    #[tokio::test]
+    async fn first_commit_of_a_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        sh(
+            dir.path(),
+            "git init -q; git config user.email t@example.com; git config user.name t; echo a > a
+             mkdir .claude; echo '{}' > .claude/settings.local.json; git add .",
+        );
+        go(dir.path(), "t", Step::Commit).await.unwrap();
+        assert_eq!(sh(dir.path(), "git show --name-only --format="), "a\n");
+    }
+
+    #[tokio::test]
+    async fn commits_only_what_was_shown() {
+        let (_dir, wt) = worktree();
+        let plan = prepare(&wt, "t", Step::Commit).await.unwrap();
+        sh(&wt, "echo SECRET > .env");
+        let err = publish(&plan, None, &Log::default()).await.unwrap_err();
+        assert!(err.to_string().contains("look again"), "{err}");
+        assert_eq!(sh(&wt, "git log --format=%s"), "first\n");
     }
 
     #[tokio::test]
     async fn pushes_the_branch() {
         let (dir, wt) = worktree();
-        let done = publish(&wt, None, "t", Step::Push).await.unwrap();
-        assert!(done.ends_with("Pushed herald/x"), "{done}");
+        let done = go(&wt, "t", Step::Push).await.unwrap();
+        assert!(done.starts_with("Committed ") && done.ends_with("Pushed herald/x"), "{done}");
         let same = "test $(git rev-parse HEAD) = $(git -C ../remote.git rev-parse herald/x)";
         sh(&wt, same);
+        // A clean session can still be pushed.
+        go(&wt, "t", Step::Push).await.unwrap();
 
-        // A clean session can still be pushed, and a failure says what worked.
-        publish(&wt, None, "t", Step::Push).await.unwrap();
-        sh(dir.path(), "rm -r remote.git; echo more >> wt/a.txt");
-        let err = publish(&wt, None, "t", Step::Push).await.unwrap_err().to_string();
+        // A failure says what worked before it.
+        sh(
+            dir.path(),
+            "echo more >> wt/a.txt; printf '#!/bin/sh\nexit 1\n' > remote.git/hooks/pre-receive
+             chmod +x remote.git/hooks/pre-receive",
+        );
+        let err = refusal(&wt, Step::Push).await;
         assert!(err.starts_with("Committed ") && err.contains("could not push"), "{err}");
     }
 
     #[tokio::test]
-    async fn refuses_before_changing_anything() {
+    async fn never_pushes_to_the_main_branch() {
         let (dir, wt) = worktree();
+        let main = "git -C remote.git log --format=%s main";
+        // This setting pushes a branch to the one it was made from.
+        sh(
+            dir.path(),
+            "git fetch -q; git config push.default upstream
+             git -C wt branch -q --set-upstream-to origin/main",
+        );
+        go(&wt, "t", Step::Push).await.unwrap();
+        assert_eq!(sh(dir.path(), main), "first\n");
+
         sh(dir.path(), "echo two >> a.txt");
-        let err = publish(dir.path(), None, "t", Step::Push).await.unwrap_err();
-        assert!(err.to_string().contains("not pushing straight to main"), "{err}");
+        let err = refusal(dir.path(), Step::Push).await;
+        assert!(err.contains("not pushing straight to main"), "{err}");
+
+        // Only the remote knows that this is its default branch.
+        sh(
+            dir.path(),
+            "git push -q origin main:refs/heads/develop
+             git -C remote.git symbolic-ref HEAD refs/heads/develop; git checkout -qb develop",
+        );
+        let err = refusal(dir.path(), Step::Push).await;
+        assert!(err.contains("not pushing straight to develop"), "{err}");
+        sh(dir.path(), "rm -r remote.git");
+        let err = refusal(&wt, Step::Push).await;
+        assert!(err.contains("could not reach the remote"), "{err}");
         sh(&wt, "git remote remove origin");
-        let err = publish(&wt, None, "t", Step::PullRequest).await.unwrap_err();
-        assert!(err.to_string().contains("no remote"), "{err}");
-        assert_eq!(sh(&wt, "git log --format=%s"), "first\n");
-        assert_eq!(sh(&wt, "git diff --cached --name-only"), "");
+        assert!(refusal(&wt, Step::PullRequest).await.contains("no remote"));
+    }
+
+    #[tokio::test]
+    async fn shows_earlier_commits_that_were_never_pushed() {
+        let (dir, wt) = worktree();
+        sh(&wt, "git commit -q --allow-empty -m private");
+        let plan = prepare(&wt, "t", Step::Push).await.unwrap();
+        assert_eq!(plan.earlier_commits, ["private"]);
+        let remote = dir.path().join("remote.git");
+        assert_eq!(plan.target.unwrap(), format!("herald/x on {}", remote.display()));
     }
 
     #[tokio::test]
@@ -240,8 +507,7 @@ mod tests {
             "git checkout -qb other; echo 1 > a.txt; git commit -qam 1; git checkout -q main
              echo 2 > a.txt; git commit -qam 2; git merge -q other > /dev/null || true",
         );
-        let err = publish(dir.path(), None, "t", Step::Commit).await.unwrap_err();
-        assert!(err.to_string().contains("merge conflicts"), "{err}");
+        assert!(refusal(dir.path(), Step::Commit).await.contains("merge conflicts"));
     }
 
     #[tokio::test]
@@ -249,10 +515,38 @@ mod tests {
         let (dir, wt) = worktree();
         sh(
             dir.path(),
-            "printf '#!/bin/sh\\necho lint failed\\nexit 1\\n' > .git/hooks/pre-commit
+            "printf '#!/bin/sh\necho lint failed\nexit 1\n' > .git/hooks/pre-commit
              chmod +x .git/hooks/pre-commit",
         );
-        let err = publish(&wt, None, "t", Step::Commit).await.unwrap_err();
-        assert_eq!(err.to_string(), "lint failed");
+        assert!(refusal(&wt, Step::Commit).await.contains("lint failed"));
+    }
+
+    #[tokio::test]
+    async fn stopping_leaves_no_lock_behind() {
+        let (dir, wt) = worktree();
+        let plan = prepare(&wt, "t", Step::Commit).await.unwrap();
+        // A hook that says when it runs, and would leave a file at the end.
+        sh(
+            dir.path(),
+            "printf '#!/bin/sh\ntouch \"%s/started\"\nsleep 2\ntouch \"%s/ended\"\n' \"$PWD\" \"$PWD\" \\
+             > .git/hooks/pre-commit; chmod +x .git/hooks/pre-commit",
+        );
+        let task = tokio::spawn(async move { publish(&plan, None, &Log::default()).await });
+        while !dir.path().join("started").exists() {
+            assert!(!task.is_finished());
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        task.abort();
+        tokio::time::sleep(Duration::from_millis(2300)).await;
+        assert!(!dir.path().join("ended").exists(), "the hook kept running");
+        sh(&wt, "git add a.txt; git status");
+        assert_eq!(sh(&wt, "git log --format=%s"), "first\n");
+    }
+
+    #[test]
+    fn passwords_are_not_shown() {
+        let shown = without_password("https://me:secret@example.com/a@b.git");
+        assert_eq!(shown, "https://example.com/a@b.git");
+        assert_eq!(without_password("git@github.com:a/b"), "git@github.com:a/b");
     }
 }

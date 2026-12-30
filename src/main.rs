@@ -44,8 +44,10 @@ enum AppEvent {
         request: u64,
         result: Result<diff::load::LoadedDiff, String>,
     },
+    /// It is known what publishing a session's changes would do.
+    PublishPlanned { run: u64, result: Result<diff::publish::Plan, String> },
     /// Publishing a session's changes finished or failed.
-    Published { id: session::model::SessionId, result: Result<String, String> },
+    Published { run: u64, result: Result<String, String> },
 }
 
 /// Get the current user's UID.
@@ -463,7 +465,10 @@ async fn run_loop(
                     Some(AppEvent::Diff { id, request, result }) => {
                         app.handle_diff_loaded(&id, request, result);
                     }
-                    Some(AppEvent::Published { id, result }) => app.handle_published(&id, result),
+                    Some(AppEvent::PublishPlanned { run, result }) => {
+                        app.handle_publish_planned(run, result);
+                    }
+                    Some(AppEvent::Published { run, result }) => app.handle_published(run, result),
                     Some(AppEvent::Session(id)) => {
                         redraw = app.handle_session_update(&id);
                         output_pending |= redraw;
