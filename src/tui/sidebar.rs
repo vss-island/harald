@@ -3,7 +3,7 @@ use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem, Widget};
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthStr;
 
 use crate::session::model::{AttentionReason, Session, SessionStatus};
 
@@ -277,10 +277,12 @@ fn spread(label: &str, style: Style, end: &str, width: u16) -> Line<'static> {
     let room = (width as usize).saturating_sub(end.width() + 3);
     let mut shown = String::new();
     for c in label.chars() {
-        if shown.width() + c.width().unwrap_or(0) > room {
+        shown.push(c);
+        // Not the sum of the characters: some change the width of others.
+        if shown.width() > room {
+            shown.pop();
             break;
         }
-        shown.push(c);
     }
     let gap = " ".repeat(room - shown.width() + 1);
     Line::from(vec![
@@ -392,6 +394,15 @@ mod tests {
         // Scrolled so that the last session is in sight.
         assert_eq!(click(4, 7, 4), Some(SidebarTarget::Session(4)));
         assert_eq!(click(4, 7, 2), Some(SidebarTarget::Group(1)));
+    }
+
+    #[test]
+    fn headings_with_emoji_fit_any_width() {
+        for name in ["❤️", "a❤️b❤️", "👨‍👩‍👧 family"] {
+            for width in 8..30 {
+                assert_eq!(spread(name, Style::default(), "+ n", width).width(), width as usize - 1);
+            }
+        }
     }
 
     #[test]
