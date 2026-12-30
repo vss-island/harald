@@ -208,11 +208,13 @@ fn wait_for_exit(
 }
 
 fn handle_client(host: &Arc<Host>, mut stream: UnixStream) -> Result<()> {
-    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    // macOS refuses this once the other side has closed the connection. What it
+    // sent before that still counts: it can be a request to stop.
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let Request::Hello { cols, rows, .. } = Request::read(&mut stream)? else {
         anyhow::bail!("client did not say hello");
     };
-    stream.set_read_timeout(None)?;
+    let _ = stream.set_read_timeout(None);
 
     let (tx, rx) = sync_channel::<Vec<u8>>(CLIENT_BACKLOG);
     {
