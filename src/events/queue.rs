@@ -17,6 +17,13 @@ pub struct QueueEntry {
     switch_after: Instant,
 }
 
+impl QueueEntry {
+    /// Whether the session can't go on without an answer from the user.
+    pub fn waits_for_answer(&self) -> bool {
+        matches!(self.reason, AttentionReason::PermissionPrompt { .. })
+    }
+}
+
 /// Priority queue with fairness, debounce, and resolution-based clearing.
 ///
 /// Invariants:

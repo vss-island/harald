@@ -287,6 +287,12 @@ def aside_returns(d):
     d.wait("Do you want to proceed?")
     d.wait("needs input")
     sidebar(d)
+    # Claude Code reminds of a prompt once, after 6 seconds. That would bring
+    # the session back after the restart.
+    time.sleep(7)
+    # It still waits when its prompt has been dismissed.
+    d.key("d")
+    d.wait("needs input", gone=True)
     d.key("s")
     d.wait("Set aside (1)")
     # Harald does not know after a restart that it waits, so it must be listed.
