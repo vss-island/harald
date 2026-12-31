@@ -43,7 +43,7 @@ Press `Enter` in any field to start the session. The form's keys are in [Keys an
 
 ## Keep sessions apart with worktrees
 
-Sessions in the same folder edit the same files. With **New worktree**, a session gets its own [git worktree](https://git-scm.com/docs/git-worktree) and a new branch, such as `herald/docs-copy-161c1563`.
+Sessions in the same folder edit the same files. With **New worktree**, a session gets its own [git worktree](https://git-scm.com/docs/git-worktree) and a new branch, such as `harald/docs-copy-161c1563`.
 
 - The worktree starts from your last commit, without your uncommitted changes. The project has to be a git repository with at least one commit.
 - Harald remembers the choice for each project. If the last session there had a worktree, `Ctrl+t` gives the next one a worktree too, and the sidebar shows `+ worktree ^T`.
@@ -53,6 +53,6 @@ Sessions in the same folder edit the same files. With **New worktree**, a sessio
 
 ## Quit and come back
 
-Sessions go on when Harald quits or crashes. Start `herald` again and it finds them, and catches up on what happened in the meantime. Restarting the computer ends all sessions, but their worktrees stay.
+Sessions go on when Harald quits or crashes. Start `harald` again and it finds them, and catches up on what happened in the meantime. Restarting the computer ends all sessions, but their worktrees stay.
 
-Sessions in tmux can also be opened without Harald, with `tmux attach -t herald`.
+Sessions in tmux can also be opened without Harald, with `tmux attach -t harald`.

@@ -2,11 +2,11 @@
 source: src/app.rs
 expression: output
 ---
-╭ test · /tmp · 0s · "prompt" ─────────────────────────╮╭ Sessions (2) ─── ● 1 ╮
-│                                                      ││ tmp ────────────── + │
-│                       ▄▄████▄▄                       ││▌◐ test       running │
-│           ▄▄▄▄     ▄▄█▀▀███▀▀▀█▄▄     ▄▄▄▄           ││ ● test   needs input │
-│            ▀██▄ ▄▀▀▀▀██▀████▀██▀▀▀█▄ ▄██▀            ││ herald ──────── + ^T │
+╭ harald ──────────────────────────────────────────────╮╭ Sessions (0) ────────╮
+│                                                      ││ harald ──────── + ^T │
+│                       ▄▄████▄▄                       ││                      │
+│           ▄▄▄▄     ▄▄█▀▀███▀▀▀█▄▄     ▄▄▄▄           ││                      │
+│            ▀██▄ ▄▀▀▀▀██▀████▀██▀▀▀█▄ ▄██▀            ││                      │
 │             ████▀▀██▀▀▀██████▀▀▀██▀▀████             ││                      │
 │           ▄▄████████▀█▀▀▀▀▀▀▀▀██████████▄▄           ││                      │
 │           ▀███▀▀██▀█▀███▀██▀███▀█▀██▀▀███▀           ││                      │
@@ -25,4 +25,4 @@ expression: output
 │                                                      ││                      │
 │                                                      ││ + Other project…  ^N │
 ╰──────────────────────────────────────────────────────╯╰──────────────────────╯
- herald  SIDEBAR │ ✓ all clear │ ^Q quit  ^T new  ^W kill  v changes  ^G sidebar
+ harald  SIDEBAR │ ✓ all clear │ ^Q quit  ^T new  ^W kill  v changes  ^G sidebar

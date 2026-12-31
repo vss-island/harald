@@ -1,0 +1,5 @@
+---
+source: src/tui/status_bar.rs
+expression: output
+---
+ harald  TERMINAL │ 2 need attention │ ^Q quit  ^T new  ^W kill  ^G sidebar

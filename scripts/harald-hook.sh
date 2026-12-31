@@ -1,15 +1,15 @@
 #!/bin/bash
-# Herald hook script — receives Claude Code hook events on stdin,
+# Harald hook script — receives Claude Code hook events on stdin,
 # buffers a redacted copy to file, delivers full event to socket.
 #
-# Environment variables (set by herald when configuring hooks):
+# Environment variables (set by harald when configuring hooks):
 #   CLAUDE_SESSION_ID  — session UUID
-#   HERALD_SOCKET      — path to per-session Unix socket
+#   HARALD_SOCKET      — path to per-session Unix socket
 
 set -euo pipefail
 
 SESSION_ID="${CLAUDE_SESSION_ID:-unknown}"
-SOCKET="${HERALD_SOCKET:-}"
+SOCKET="${HARALD_SOCKET:-}"
 RUNTIME_DIR="$(dirname "$SOCKET")"
 BUFFER="${RUNTIME_DIR}/${SESSION_ID}.buffer"
 

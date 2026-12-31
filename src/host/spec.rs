@@ -6,10 +6,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-/// Everything the host needs to start a session, and everything Herald needs
+/// Everything the host needs to start a session, and everything Harald needs
 /// to show it again after a restart.
 ///
-/// Hosts outlive Herald upgrades, so files written by older versions must stay
+/// Hosts outlive Harald upgrades, so files written by older versions must stay
 /// readable: give every field added from now on `#[serde(default)]`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HostSpec {
@@ -114,18 +114,18 @@ impl HostPaths {
     }
 }
 
-/// Directory for hosted sessions: `$HERALD_STATE_DIR`, or `~/.herald/run`.
+/// Directory for hosted sessions: `$HARALD_STATE_DIR`, or `~/.harald/run`.
 ///
 /// This is not the runtime directory, because macOS clears old files out of
 /// `$TMPDIR` and a long-running session would become unreachable.
 pub fn state_dir() -> Result<PathBuf> {
-    if let Some(dir) = std::env::var_os("HERALD_STATE_DIR").filter(|d| !d.is_empty()) {
+    if let Some(dir) = std::env::var_os("HARALD_STATE_DIR").filter(|d| !d.is_empty()) {
         // The host runs in another directory, so it needs the full path.
-        return std::path::absolute(dir).context("reading HERALD_STATE_DIR");
+        return std::path::absolute(dir).context("reading HARALD_STATE_DIR");
     }
     Ok(dirs::home_dir()
-        .context("no home directory for Herald's session files")?
-        .join(".herald")
+        .context("no home directory for Harald's session files")?
+        .join(".harald")
         .join("run"))
 }
 

@@ -1,7 +1,7 @@
-//! Framing between a Herald client and a session host.
+//! Framing between a Harald client and a session host.
 //!
 //! Every frame is a one-byte type, a big-endian `u32` payload length, and the
-//! payload. A host can outlive the Herald version that started it, so the
+//! payload. A host can outlive the Harald version that started it, so the
 //! framing, `Hello` and `Kill` must never change meaning. Bump `VERSION` for
 //! any other incompatible change.
 

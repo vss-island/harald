@@ -1,4 +1,4 @@
-# herald: Full Design Spec
+# harald: Full Design Spec
 
 > **Approach**: Direct tmux Orchestrator (Approach A, refined)
 > **Stack**: Rust + ratatui + crossterm
@@ -32,7 +32,7 @@ A TUI that orchestrates multiple concurrent Claude Code sessions. One screen: ma
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│  herald (single Rust binary)                            │
+│  harald (single Rust binary)                            │
 │                                                             │
 │  ┌──────────┐  ┌───────────┐  ┌──────────┐  ┌───────────┐  │
 │  │ TUI      │  │ Session   │  │ Event    │  │ Priority  │  │
@@ -46,7 +46,7 @@ A TUI that orchestrates multiple concurrent Claude Code sessions. One screen: ma
                │                      │
                ▼                      ▼
 ┌──────────────────────┐  ┌───────────────────────────────┐
-│  tmux server         │  │  /tmp/herald/<sid>.sock   │
+│  tmux server         │  │  /tmp/harald/<sid>.sock   │
 │                      │  │  (one socket per session)     │
 │  window:0 → claude   │  └───────────────────────────────┘
 │  window:1 → claude   │         ▲
@@ -76,8 +76,8 @@ The TUI maintains a **virtual terminal buffer** per session using the `vte` crat
 Each session gets its own socket in a **private, per-user runtime directory**:
 
 ```
-$XDG_RUNTIME_DIR/herald/<session-id>.sock   (Linux, typically /run/user/<uid>/herald/)
-$TMPDIR/herald-$UID/<session-id>.sock        (macOS fallback)
+$XDG_RUNTIME_DIR/harald/<session-id>.sock   (Linux, typically /run/user/<uid>/harald/)
+$TMPDIR/harald-$UID/<session-id>.sock        (macOS fallback)
 ```
 
 **Security model:**
@@ -90,13 +90,13 @@ $TMPDIR/herald-$UID/<session-id>.sock        (macOS fallback)
 **Properties:**
 - **No interleaving**: Events are inherently scoped to one session
 - **Fault isolation**: One dead socket doesn't affect others
-- **Startup discovery**: On TUI restart, enumerate `<runtime-dir>/herald/*.sock` to find surviving sessions
+- **Startup discovery**: On TUI restart, enumerate `<runtime-dir>/harald/*.sock` to find surviving sessions
 
 The TUI spawns an async listener (tokio) per socket. Events are deserialized and pushed to the priority queue.
 
 ### 2.4 Hook Configuration
 
-Claude Code hooks are configured per-session at launch time. The hook script is a small shell script bundled with herald that writes JSON to the session's socket.
+Claude Code hooks are configured per-session at launch time. The hook script is a small shell script bundled with harald that writes JSON to the session's socket.
 
 **Events we hook into:**
 
@@ -113,12 +113,12 @@ Claude Code hooks are configured per-session at launch time. The hook script is 
 
 > **Why `PermissionRequest` instead of `PreToolUse`?** `PreToolUse` fires for *every* tool call, not just ones needing approval. Using it as the permission signal would cause constant false-positive queue entries. `PermissionRequest` fires only when Claude Code is actually waiting for user input.
 
-**Hook script** (`herald-hook.sh`):
+**Hook script** (`harald-hook.sh`):
 ```bash
 #!/bin/bash
 # Reads JSON from stdin, buffers redacted event to file, then delivers full event to socket
 SESSION_ID="$CLAUDE_SESSION_ID"
-RUNTIME_DIR="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}/herald-$(id -u)}/herald"
+RUNTIME_DIR="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}/harald-$(id -u)}/harald"
 SOCKET="${RUNTIME_DIR}/${SESSION_ID}.sock"
 BUFFER="${RUNTIME_DIR}/${SESSION_ID}.buffer"
 EVENT=$(cat)
@@ -225,11 +225,11 @@ enum AttentionReason {
 ### 4.3 Launching a Session
 
 1. Generate session ID (UUID)
-2. Ensure runtime directory exists (`<runtime-dir>/herald/`, mode 0700)
-3. Create per-session socket at `<runtime-dir>/herald/<session-id>.sock` (mode 0600)
-4. Create per-session buffer file at `<runtime-dir>/herald/<session-id>.buffer` (mode 0600)
+2. Ensure runtime directory exists (`<runtime-dir>/harald/`, mode 0700)
+3. Create per-session socket at `<runtime-dir>/harald/<session-id>.sock` (mode 0600)
+4. Create per-session buffer file at `<runtime-dir>/harald/<session-id>.buffer` (mode 0600)
 4. Start async socket listener
-5. Create tmux window: `tmux new-window -t herald -n <nickname>`
+5. Create tmux window: `tmux new-window -t harald -n <nickname>`
 6. Store session ID in tmux pane metadata: `tmux set-option -p -t %<pane-id> @claude_ext_session_id "<uuid>"`
 7. Configure hooks by writing a temporary `.claude/settings.local.json` in the working directory (or use `--hooks` CLI flag if available)
 8. Start Claude Code in the tmux window: `claude -p "<prompt>"` (or interactive mode)
@@ -246,12 +246,12 @@ This survives TUI restarts — the session ID is stored by tmux itself, not by o
 
 ### 4.5 Resync on TUI Restart
 
-On startup, herald:
-1. Check if tmux session `herald` exists (`tmux has-session -t herald`)
-2. If yes, enumerate panes with metadata: `tmux list-panes -s -t herald -F "#{pane_id} #{window_name} #{@claude_ext_session_id}"`
+On startup, harald:
+1. Check if tmux session `harald` exists (`tmux has-session -t harald`)
+2. If yes, enumerate panes with metadata: `tmux list-panes -s -t harald -F "#{pane_id} #{window_name} #{@claude_ext_session_id}"`
 3. For each pane with a valid `@claude_ext_session_id`:
-   a. Locate matching socket at `/tmp/herald/<session-id>.sock`
-   b. Drain the buffer file `/tmp/herald/<session-id>.buffer` for any missed events
+   a. Locate matching socket at `/tmp/harald/<session-id>.sock`
+   b. Drain the buffer file `/tmp/harald/<session-id>.buffer` for any missed events
    c. Rebuild session state from buffered events
 4. Re-attach control mode client to resume `%output` streaming
 5. For any pane without metadata → treat as orphan, show in sidebar as "unknown session" with option to adopt or kill
@@ -324,7 +324,7 @@ Inline prompt at the bottom of the screen:
 ## 7. File Structure
 
 ```
-herald/
+harald/
 ├── Cargo.toml
 ├── src/
 │   ├── main.rs              # Entry point, tokio runtime
@@ -350,7 +350,7 @@ herald/
 │       ├── control.rs       # Control mode client (-CC)
 │       └── commands.rs      # tmux CLI wrappers
 ├── scripts/
-│   └── herald-hook.sh   # Hook script written to /tmp at runtime
+│   └── harald-hook.sh   # Hook script written to /tmp at runtime
 └── docs/
     ├── problem-statement.md
     ├── design-approaches.md
@@ -361,7 +361,7 @@ herald/
 
 ### 8.1 Manual Testing
 
-1. **Single session**: Launch herald, create one session, verify terminal output streams in real-time, input forwarding works (type a response, see it appear)
+1. **Single session**: Launch harald, create one session, verify terminal output streams in real-time, input forwarding works (type a response, see it appear)
 2. **Permission surfacing**: Start a session that will trigger a permission prompt. Verify it appears in the queue and auto-switches to main area.
 3. **Multi-session**: Run 3 sessions simultaneously. Verify sidebar updates, switching between sessions preserves terminal state.
 4. **TUI restart**: Kill the TUI (`q`), relaunch. Verify sessions are rediscovered and terminal buffers repopulate.
@@ -376,7 +376,7 @@ herald/
 ### 8.3 Edge Cases
 
 - tmux not installed → clear error message on startup
-- Socket directory doesn't exist → create `/tmp/herald/` on startup
+- Socket directory doesn't exist → create `/tmp/harald/` on startup
 - Session exits while in main area → update status, don't crash
 - Terminal resize → propagate to tmux via `refresh-client -C`
 - Very long-running session → no memory leaks in terminal buffer (cap scrollback)

@@ -13,12 +13,12 @@ use crate::provider::HookSetupContext;
 use crate::session::model::{PaneId, Session, SessionId, SessionStatus};
 use crate::tmux::commands;
 
-const TMUX_SESSION_NAME: &str = "herald";
-const PANE_METADATA_KEY: &str = "@herald_session_id";
-const PANE_PROVIDER_KEY: &str = "@herald_provider_id";
-const PANE_WORKDIR_KEY: &str = "@herald_working_dir";
-const PANE_WORKTREE_KEY: &str = "@herald_worktree_path";
-const PANE_UNNAMED_KEY: &str = "@herald_unnamed";
+const TMUX_SESSION_NAME: &str = "harald";
+const PANE_METADATA_KEY: &str = "@harald_session_id";
+const PANE_PROVIDER_KEY: &str = "@harald_provider_id";
+const PANE_WORKDIR_KEY: &str = "@harald_working_dir";
+const PANE_WORKTREE_KEY: &str = "@harald_worktree_path";
+const PANE_UNNAMED_KEY: &str = "@harald_unnamed";
 const SESSION_FILE_EXTENSIONS: &[&str] = &["sock", "buffer", "settings", "lock"];
 const PLACEHOLDER_NAME: &str = "new-session";
 
@@ -29,7 +29,7 @@ pub type SessionNotify = Arc<dyn Fn(SessionId) + Send + Sync>;
 pub struct SessionManager {
     /// What runs new sessions. Existing sessions of either kind keep working.
     backend: BackendKind,
-    /// Connections to the sessions Herald hosts itself. Sessions that are not
+    /// Connections to the sessions Harald hosts itself. Sessions that are not
     /// in here run in tmux.
     hosted: HashMap<SessionId, HostClient>,
     notify: SessionNotify,
@@ -61,7 +61,7 @@ impl SessionManager {
         self.notify = notify;
     }
 
-    /// The connection to a session Herald hosts itself, or `None` for tmux.
+    /// The connection to a session Harald hosts itself, or `None` for tmux.
     pub fn hosted(&self, session_id: &SessionId) -> Option<&HostClient> {
         self.hosted.get(session_id)
     }
@@ -117,7 +117,7 @@ impl SessionManager {
         // Create worktree if requested (before hook install so hooks target the worktree dir).
         // Also resolve the canonical repo root so kill() can later call
         // WorktreeManager::remove with an explicit repo path — the central
-        // <data>/herald/worktrees/ layout means the worktree's parent chain
+        // <data>/harald/worktrees/ layout means the worktree's parent chain
         // no longer identifies the source repo.
         let (worktree_path, repo_path) = if use_worktree {
             let root = crate::worktree::git_toplevel(working_dir).await?;
@@ -153,7 +153,7 @@ impl SessionManager {
                 session_id: &sid_clone,
                 working_dir: &wd,
                 socket_path: rt_dir.join(format!("{}.sock", sid_clone)),
-                hook_script_path: rt_dir.join("herald-hook.py"),
+                hook_script_path: rt_dir.join("harald-hook.py"),
             };
             provider.install_hooks(&ctx)?;
             anyhow::Ok(provider.launch_command(&ctx))
@@ -217,7 +217,7 @@ impl SessionManager {
         }
 
         // Create pane. If this fails, roll back hooks + worktree so a bad
-        // tmux state doesn't leave stale Herald entries in settings.local.json.
+        // tmux state doesn't leave stale Harald entries in settings.local.json.
         let pane_id = match commands::new_window(TMUX_SESSION_NAME, nickname).await {
             Ok(pid) => PaneId(pid),
             Err(e) => {
@@ -234,7 +234,7 @@ impl SessionManager {
             }
         };
         // Persist all state discover_existing needs to faithfully reconstruct
-        // the Session on restart: session id (used to match a pane to Herald),
+        // the Session on restart: session id (used to match a pane to Harald),
         // provider id (so kill() routes cleanup through the right provider),
         // working dir (so hook cleanup targets the right .claude dir), and
         // worktree path (so kill() can remove the worktree git created).
@@ -305,7 +305,7 @@ impl SessionManager {
         session.prompt = message.to_string();
         session.unnamed = false;
 
-        // So that it still has the name after Herald restarts.
+        // So that it still has the name after Harald restarts.
         if hosted {
             let saved = spec::state_dir().and_then(|dir| {
                 HostSpec::rename(&HostPaths::new(&dir, id.as_str()).spec, &name, message)
@@ -423,7 +423,7 @@ impl SessionManager {
                         session_id: &sid,
                         working_dir: &wd,
                         socket_path: rt_dir.join(format!("{}.sock", sid)),
-                        hook_script_path: rt_dir.join("herald-hook.py"),
+                        hook_script_path: rt_dir.join("harald-hook.py"),
                     };
                     let _ = provider.cleanup_hooks(&ctx);
                 }
@@ -437,7 +437,7 @@ impl SessionManager {
             }
 
             // Clean up worktree if session had one. Awaited (not detached) so
-            // that a user quitting Herald right after kill() doesn't cancel
+            // that a user quitting Harald right after kill() doesn't cancel
             // the removal task and leave the worktree behind.
             //
             // A lost session ended without the user asking for it, so its
@@ -515,7 +515,7 @@ impl SessionManager {
         // Tab delimiter is safe even when a nickname contains spaces; a
         // working_dir containing a literal tab would break parsing, but
         // tabs in filesystem paths are extraordinarily rare.
-        let format = "#{pane_id}\t#{window_name}\t#{@herald_session_id}\t#{@herald_provider_id}\t#{@herald_working_dir}\t#{@herald_worktree_path}\t#{@herald_unnamed}\t#{pane_current_command}";
+        let format = "#{pane_id}\t#{window_name}\t#{@harald_session_id}\t#{@harald_provider_id}\t#{@harald_working_dir}\t#{@harald_worktree_path}\t#{@harald_unnamed}\t#{pane_current_command}";
         let panes = commands::list_panes(TMUX_SESSION_NAME, format).await?;
 
         let mut discovered = Vec::new();
@@ -534,7 +534,7 @@ impl SessionManager {
             let command = parts[7];
 
             if command == TMUX_SESSION_NAME {
-                tracing::info!(pane_id = %pane_id, "skipping herald's own pane");
+                tracing::info!(pane_id = %pane_id, "skipping harald's own pane");
                 continue;
             }
 
@@ -589,7 +589,7 @@ fn lost_message(spec: &HostSpec, error: &anyhow::Error) -> String {
     let mut message = if error.downcast_ref().is_some_and(client::host_is_gone) {
         String::from("This session is no longer running.\r\n")
     } else {
-        format!("Herald could not connect to this session: {error:#}\r\n")
+        format!("Harald could not connect to this session: {error:#}\r\n")
     };
     if let Some(worktree) = &spec.worktree_path {
         message.push_str(&format!("Its worktree is kept at {}\r\n", worktree.display()));
@@ -629,7 +629,7 @@ async fn rollback_hooks(
                 session_id: &sid,
                 working_dir: &wd,
                 socket_path: rt_dir.join(format!("{}.sock", sid)),
-                hook_script_path: rt_dir.join("herald-hook.py"),
+                hook_script_path: rt_dir.join("harald-hook.py"),
             };
             let _ = provider.cleanup_hooks(&ctx);
         }

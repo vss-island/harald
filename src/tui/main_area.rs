@@ -60,7 +60,7 @@ pub fn inner_area(area: Rect) -> Rect {
     theme::block(false).inner(area)
 }
 
-/// Main area showing a session that Herald hosts itself.
+/// Main area showing a session that Harald hosts itself.
 pub struct HostedArea<'a> {
     screen: &'a mut Screen,
     title: Line<'static>,
@@ -117,14 +117,14 @@ mod tests {
 
     #[test]
     fn main_area_empty_large() {
-        let widget = MainArea::new(None, "herald".to_string(), 0);
+        let widget = MainArea::new(None, "harald".to_string(), 0);
         let output = render_to_string(widget, 60, 24);
         insta::assert_snapshot!(output);
     }
 
     #[test]
     fn main_area_empty_small() {
-        let widget = MainArea::new(None, "herald".to_string(), 0);
+        let widget = MainArea::new(None, "harald".to_string(), 0);
         let output = render_to_string(widget, 40, 5);
         insta::assert_snapshot!(output);
     }

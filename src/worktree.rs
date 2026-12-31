@@ -8,7 +8,7 @@ use crate::session::model::SessionId;
 /// Manages git worktree lifecycle for session isolation.
 ///
 /// Worktrees are stored outside the source repo at
-/// `<data-dir>/herald/worktrees/<repo-basename>/<sanitized-name>-<short-uuid>/`
+/// `<data-dir>/harald/worktrees/<repo-basename>/<sanitized-name>-<short-uuid>/`
 /// so the source repo stays clean and no `.gitignore` entries are needed.
 /// The caller passes both `repo_path` (the git repository root) and
 /// `worktree_path` explicitly to `remove`/`cleanup_orphaned` — we never
@@ -22,8 +22,8 @@ impl WorktreeManager {
     /// the repo; we resolve to the canonical toplevel before deriving the
     /// basename used in the worktree's storage path.
     ///
-    /// Branch: `herald/<sanitized-nickname>-<short-uuid>`.
-    /// Worktree: `<herald_worktrees_root>/<repo-basename>/<sanitized-nickname>-<short-uuid>/`.
+    /// Branch: `harald/<sanitized-nickname>-<short-uuid>`.
+    /// Worktree: `<harald_worktrees_root>/<repo-basename>/<sanitized-nickname>-<short-uuid>/`.
     ///
     /// Returns the absolute path to the new worktree directory.
     pub async fn create(
@@ -34,9 +34,9 @@ impl WorktreeManager {
         let repo_root = git_toplevel(repo_path).await?;
         let short_id = &session_id.as_str()[..8.min(session_id.as_str().len())];
         let name = format!("{}-{}", sanitize_name(nickname), short_id);
-        let branch = format!("herald/{}", name);
+        let branch = format!("harald/{}", name);
 
-        let worktree_path = herald_worktrees_root()?
+        let worktree_path = harald_worktrees_root()?
             .join(repo_basename(&repo_root)?)
             .join(&name);
 
@@ -73,7 +73,7 @@ impl WorktreeManager {
         let branch_name = worktree_path
             .file_name()
             .and_then(|s| s.to_str())
-            .map(|name| format!("herald/{}", name));
+            .map(|name| format!("harald/{}", name));
 
         let output = Command::new("git")
             .args(["worktree", "remove", "--force"])
@@ -133,7 +133,7 @@ impl WorktreeManager {
             .unwrap_or(false)
     }
 
-    /// Clean up orphaned Herald worktrees under the repo's storage dir that
+    /// Clean up orphaned Harald worktrees under the repo's storage dir that
     /// don't match any active session.
     #[cfg(test)]
     pub async fn cleanup_orphaned(
@@ -141,14 +141,14 @@ impl WorktreeManager {
         active_ids: &[SessionId],
     ) -> Result<()> {
         let repo_root = git_toplevel(repo_path).await?;
-        let worktree_dir = herald_worktrees_root()?.join(repo_basename(&repo_root)?);
+        let worktree_dir = harald_worktrees_root()?.join(repo_basename(&repo_root)?);
         if !worktree_dir.exists() {
             return Ok(());
         }
 
         let mut entries = tokio::fs::read_dir(&worktree_dir)
             .await
-            .context("reading herald worktrees dir")?;
+            .context("reading harald worktrees dir")?;
 
         while let Some(entry) = entries.next_entry().await? {
             let name = entry.file_name().to_string_lossy().to_string();
@@ -193,12 +193,12 @@ pub async fn git_toplevel(dir: &Path) -> Result<PathBuf> {
     Ok(PathBuf::from(path_str))
 }
 
-/// Root directory where Herald stores all worktrees across repos.
-/// Matches the data-dir convention used for logs (`dirs::data_dir()/herald/...`).
-fn herald_worktrees_root() -> Result<PathBuf> {
+/// Root directory where Harald stores all worktrees across repos.
+/// Matches the data-dir convention used for logs (`dirs::data_dir()/harald/...`).
+fn harald_worktrees_root() -> Result<PathBuf> {
     let base = dirs::data_dir()
         .context("no platform data directory available")?;
-    Ok(base.join("herald").join("worktrees"))
+    Ok(base.join("harald").join("worktrees"))
 }
 
 /// Extract the basename of a repo path for use as a storage subdirectory,
@@ -293,8 +293,8 @@ mod tests {
         assert!(wt.join(".git").exists());
         // Critical: worktree must NOT be inside the source repo.
         assert!(!wt.starts_with(&repo));
-        // And it must live under <data>/herald/worktrees/<repo-basename>/
-        let worktrees_root = herald_worktrees_root().unwrap();
+        // And it must live under <data>/harald/worktrees/<repo-basename>/
+        let worktrees_root = harald_worktrees_root().unwrap();
         assert!(wt.starts_with(&worktrees_root));
 
         WorktreeManager::remove(&repo, &wt).await.unwrap();
@@ -303,7 +303,7 @@ mod tests {
 
     #[tokio::test]
     async fn create_accepts_subdirectory_of_repo() {
-        // Regression guard: if a user launches Herald from a subdir,
+        // Regression guard: if a user launches Harald from a subdir,
         // create() must resolve to the repo root, not treat the subdir as root.
         let (_dir, repo) = make_test_repo().await;
         let data_home = tempfile::tempdir().unwrap();
@@ -376,12 +376,12 @@ mod tests {
     #[tokio::test]
     async fn repo_basename_strips_dot_git() {
         assert_eq!(
-            repo_basename(Path::new("/some/where/herald")).unwrap(),
-            "herald"
+            repo_basename(Path::new("/some/where/harald")).unwrap(),
+            "harald"
         );
         assert_eq!(
-            repo_basename(Path::new("/some/where/herald.git")).unwrap(),
-            "herald"
+            repo_basename(Path::new("/some/where/harald.git")).unwrap(),
+            "harald"
         );
     }
 

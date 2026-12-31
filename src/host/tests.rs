@@ -246,7 +246,7 @@ fn list_is_ordered_and_skips_unreadable_files() {
 
 #[test]
 fn socket_path_fits_the_macos_limit() {
-    let home = Path::new("/Users/a-fairly-long-user-name/.herald/run");
+    let home = Path::new("/Users/a-fairly-long-user-name/.harald/run");
     let paths = HostPaths::new(home, &uuid::Uuid::new_v4().to_string());
     assert!(paths.socket.as_os_str().len() < 104);
 }

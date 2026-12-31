@@ -67,7 +67,7 @@ fn shell_escape(s: String) -> String {
 /// Write the settings that make Claude Code report a session's events.
 fn write_hook_config(ctx: &HookSetupContext) -> Result<()> {
     let command = format!(
-        "CLAUDE_SESSION_ID={} HERALD_SOCKET={} python3 {}",
+        "CLAUDE_SESSION_ID={} HARALD_SOCKET={} python3 {}",
         shell_escape(ctx.session_id.to_string()),
         shell_escape(ctx.socket_path.display().to_string()),
         shell_escape(ctx.hook_script_path.display().to_string())
@@ -98,7 +98,7 @@ fn remove_hook_config(working_dir: &Path) -> Result<()> {
     hooks.retain(|_, entries| {
         let Some(entries) = entries.as_array_mut() else { return true };
         let count = entries.len();
-        entries.retain(|entry| !is_herald_managed_entry(entry));
+        entries.retain(|entry| !is_harald_managed_entry(entry));
         let removed = entries.len() < count;
         changed |= removed;
         !(removed && entries.is_empty())
@@ -110,17 +110,17 @@ fn remove_hook_config(working_dir: &Path) -> Result<()> {
         .context("writing cleaned hook config")
 }
 
-/// True if this hook entry was authored by Herald.
+/// True if this hook entry was authored by Harald.
 ///
-/// Matches on `HERALD_SOCKET=` — present in every Herald-written command
-/// regardless of whether it invokes `herald-hook.py` or the bash fallback
-/// `herald-hook.sh`, and unlikely to collide with user-authored hooks.
-fn is_herald_managed_entry(entry: &serde_json::Value) -> bool {
+/// Matches on `HARALD_SOCKET=` — present in every Harald-written command
+/// regardless of whether it invokes `harald-hook.py` or the bash fallback
+/// `harald-hook.sh`, and unlikely to collide with user-authored hooks.
+fn is_harald_managed_entry(entry: &serde_json::Value) -> bool {
     entry["hooks"].as_array().is_some_and(|hooks| {
         hooks.iter().any(|hook| {
             hook["command"]
                 .as_str()
-                .is_some_and(|cmd| cmd.contains("HERALD_SOCKET="))
+                .is_some_and(|cmd| cmd.contains("HARALD_SOCKET="))
         })
     })
 }
@@ -139,7 +139,7 @@ mod tests {
             session_id,
             working_dir,
             socket_path: runtime_dir.join(format!("{}.sock", session_id)),
-            hook_script_path: runtime_dir.join("herald-hook.py"),
+            hook_script_path: runtime_dir.join("harald-hook.py"),
         }
     }
 
@@ -185,8 +185,8 @@ mod tests {
                 "matcher": "", "hooks": [{ "type": "command", "command": command }]
             })
         };
-        let python = entry("CLAUDE_SESSION_ID=a HERALD_SOCKET=/a.sock python3 /herald-hook.py");
-        let bash = entry("CLAUDE_SESSION_ID=b HERALD_SOCKET=/b.sock bash /herald-hook.sh");
+        let python = entry("CLAUDE_SESSION_ID=a HARALD_SOCKET=/a.sock python3 /harald-hook.py");
+        let bash = entry("CLAUDE_SESSION_ID=b HARALD_SOCKET=/b.sock bash /harald-hook.sh");
         let own = entry("afplay /System/Library/Sounds/Glass.aiff");
         let before = serde_json::json!({
             "hooks": { "Stop": [python, bash], "Notification": [own, python] },

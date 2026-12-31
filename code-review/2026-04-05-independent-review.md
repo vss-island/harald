@@ -1,4 +1,4 @@
-# Herald — Independent Code Review
+# Harald — Independent Code Review
 
 > **Date:** 2026-04-05
 > **Scope:** Full review of all ~3,300 lines across 14 Rust source files

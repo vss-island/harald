@@ -1,6 +1,6 @@
-"""Walk through Herald's main features with the real Claude Code.
+"""Walk through Harald's main features with the real Claude Code.
 
-Each scenario gets a Herald of its own, so they run at the same time. Add one by
+Each scenario gets a Harald of its own, so they run at the same time. Add one by
 writing a function below that takes a Drive, and listing it in SCENARIOS.
 """
 
@@ -94,11 +94,11 @@ def attention(d):
     new_session(d)
     say(d, "run: touch made")
     d.wait("Do you want to proceed?")
-    # Claude Code shows a prompt before it tells Herald. One that Herald hears of
-    # after the user has left is news, and Herald rightly opens it.
+    # Claude Code shows a prompt before it tells Harald. One that Harald hears of
+    # after the user has left is news, and Harald rightly opens it.
     d.wait("1 need attention")
     sidebar(d)
-    # Longer than Herald takes to look for events that it has missed, and than it
+    # Longer than Harald takes to look for events that it has missed, and than it
     # waits before it opens a session for somebody who does nothing.
     end = time.monotonic() + 7
     while time.monotonic() < end:
@@ -106,7 +106,7 @@ def attention(d):
         if "1 need attention" not in screen:
             raise Failure(f"the prompt left the attention list:\n{screen}")
         if "SIDEBAR" not in screen:
-            raise Failure(f"Herald went back to a session that was just left:\n{screen}")
+            raise Failure(f"Harald went back to a session that was just left:\n{screen}")
         time.sleep(0.1)
     d.key("Enter")
     d.wait("TERMINAL")
@@ -119,14 +119,14 @@ def attention(d):
 
 
 def crash(d):
-    """Sessions work on while Herald is gone, and killing one removes it"""
+    """Sessions work on while Harald is gone, and killing one removes it"""
     new_session(d, "remember")
     say(d, "slow: 1")
     d.wait(" running │")
     d.crash()
     # Claude Code finishes, finds nobody to tell, and leaves a note.
     until(lambda: any('"Stop"' in note.read_text() for note in d.root.glob("**/*.buffer")),
-          "Claude Code to finish without Herald")
+          "Claude Code to finish without Harald")
     d.launch()
     d.wait("You said: slow: 1")
     d.wait(" done │")
@@ -144,7 +144,7 @@ def crash(d):
 def tabs(d):
     """Sessions open, switch and close with browser keys"""
     new_session(d, "talk one")
-    # Herald ignores a repeat of the key for a second.
+    # Harald ignores a repeat of the key for a second.
     time.sleep(1.2)
     d.key("C-t")
     d.wait("Sessions (2)")
@@ -220,7 +220,7 @@ def publish(d):
     d.wait("A cart.txt")
     d.picture("publish")
     d.key("Enter")
-    until(lambda: "cart.txt" in git(d, "--git-dir", str(remote), "log", "--branches=herald/*",
+    until(lambda: "cart.txt" in git(d, "--git-dir", str(remote), "log", "--branches=harald/*",
                                     "--name-only", "--format="),
           "the commit to reach the remote", screen=d.screen)
 

@@ -3,10 +3,10 @@
 Harald can run sessions itself, without tmux. This is new, so tmux is still the default. To try it once:
 
 ```bash
-HERALD_BACKEND=native herald
+HARALD_BACKEND=native harald
 ```
 
-To keep it on, add this to [`herald.toml`](settings.md):
+To keep it on, add this to [`harald.toml`](settings.md):
 
 ```toml
 [sessions]

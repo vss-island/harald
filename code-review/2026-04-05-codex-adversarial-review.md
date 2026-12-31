@@ -1,4 +1,4 @@
-# Adversarial Code Review: Herald TUI
+# Adversarial Code Review: Harald TUI
 
 **Date**: 2026-04-05
 **Reviewer**: Claude Opus 4.6 (adversarial mode)
@@ -28,11 +28,11 @@
 | 15 | **MEDIUM** | Spec divergence | Queue | Missing 30-second fallback timeout for permission resolution |
 | 16 | **MEDIUM** | Spec divergence | Sidebar | Missing aging indicator (30s blinking), missing Ctrl-n binding |
 | 17 | **MEDIUM** | Resource leak | `main.rs` | Log files accumulate without bound |
-| 18 | **MEDIUM** | Hook script | `herald-hook.sh:55-57` | `socat` dependency not checked; silent total failure |
+| 18 | **MEDIUM** | Hook script | `harald-hook.sh:55-57` | `socat` dependency not checked; silent total failure |
 | 19 | **LOW** | Zombie processes | `manager.rs:83-92` | `kill` removes session from map but tmux pane may survive |
 | 20 | **LOW** | Memory | `terminal.rs:132-134` | Scrollback uses `Vec::remove(0)` -- O(n) per scroll |
 | 21 | **LOW** | UX bug | `app.rs:151-153` | Sidebar index can exceed session count after session removal |
-| 22 | **LOW** | Hook script | `herald-hook.sh:46-49` | Buffer truncation races with concurrent hook writes |
+| 22 | **LOW** | Hook script | `harald-hook.sh:46-49` | Buffer truncation races with concurrent hook writes |
 | 23 | **LOW** | Duplicate types | `queue.rs` vs `model.rs` | Two separate `AttentionReason` enums with divergent fields |
 
 ---
@@ -89,7 +89,7 @@ Additionally, `working_dir.display()` is not quoted at all -- a directory with s
 
 **Impact**: Any user input in the "Prompt" dialog field is executed as a shell command inside the tmux pane.
 
-**Fix**: Use `tmux send-keys` with literal key sequences instead of constructing a shell command string. Alternatively, write the prompt to a temp file and have the command read from it: `claude --worktree -p "$(cat /tmp/herald/<id>.prompt)"`.
+**Fix**: Use `tmux send-keys` with literal key sequences instead of constructing a shell command string. Alternatively, write the prompt to a temp file and have the command read from it: `claude --worktree -p "$(cat /tmp/harald/<id>.prompt)"`.
 
 ---
 
@@ -135,7 +135,7 @@ The `HookListener` type exists and is well-tested, but it is never instantiated 
 The spec (Section 2.2) describes using `tmux -CC` (control mode) as a subprocess to stream `%output` events to terminal buffers in real-time. The `ControlParser` and `ControlEvent` types are implemented and tested.
 
 However, no code ever:
-1. Spawns a `tmux -CC attach -t herald` subprocess
+1. Spawns a `tmux -CC attach -t harald` subprocess
 2. Reads its stdout line-by-line
 3. Feeds lines through `ControlParser::feed_line()`
 4. Routes `ControlEvent::Output` data to `session.terminal.process()`
@@ -304,8 +304,8 @@ If the channel is full or the receiver is dropped, the event is silently discard
 **File**: `src/session/manager.rs:167-172`
 
 ```rust
-let herald_cmd = format!(
-    "CLAUDE_SESSION_ID={} HERALD_SOCKET={} bash {}",
+let harald_cmd = format!(
+    "CLAUDE_SESSION_ID={} HARALD_SOCKET={} bash {}",
     session_id,
     socket_path.display(),
     hook_script.display()
@@ -317,7 +317,7 @@ While `session_id` is a UUID (safe), `socket_path` and `hook_script` paths could
 **Fix**: Wrap each value in single quotes with proper escaping:
 ```rust
 format!(
-    "CLAUDE_SESSION_ID='{}' HERALD_SOCKET='{}' bash '{}'",
+    "CLAUDE_SESSION_ID='{}' HARALD_SOCKET='{}' bash '{}'",
     session_id, socket_path.display(), hook_script.display()
 )
 ```
@@ -406,7 +406,7 @@ The implementation in `queue.rs:153-172` resolves permissions by exact `tool_use
 
 **File**: `src/main.rs:96-112`
 
-Each herald run creates a new timestamped log file. There is no rotation or cleanup. Over time, the `~/.local/share/herald/logs/` directory will accumulate files indefinitely.
+Each harald run creates a new timestamped log file. There is no rotation or cleanup. Over time, the `~/.local/share/harald/logs/` directory will accumulate files indefinitely.
 
 **Fix**: Add log rotation -- delete files older than N days or keep only the last N files.
 
@@ -414,7 +414,7 @@ Each herald run creates a new timestamped log file. There is no rotation or clea
 
 ## 18. MEDIUM: Hook Script Depends on `socat` Without Checking
 
-**File**: `scripts/herald-hook.sh:55-57`
+**File**: `scripts/harald-hook.sh:55-57`
 
 ```bash
 if [ -n "$SOCKET" ] && [ -S "$SOCKET" ]; then
@@ -486,7 +486,7 @@ If a session is removed (e.g., via kill), `session_count()` decreases but `sideb
 
 ## 22. LOW: Hook Script Buffer Truncation Race
 
-**File**: `scripts/herald-hook.sh:46-49`
+**File**: `scripts/harald-hook.sh:46-49`
 
 ```bash
 if [ "$LINE_COUNT" -gt 500 ]; then
@@ -538,7 +538,7 @@ The queue version has `tool_use_id` on PermissionPrompt but no `error` on ToolEr
 
 - **Key forwarding to tmux pane** (`app.rs:193-195`): Comment says "In a real implementation" -- input never reaches Claude Code sessions.
 - **Terminal resize propagation**: No handling of crossterm `Event::Resize` to update terminal buffers or tmux.
-- **Session cleanup on quit**: When herald exits, tmux sessions persist (by design per spec), but hook configs in `.claude/settings.local.json` are never cleaned up. Stale hooks will cause errors in future Claude Code runs.
+- **Session cleanup on quit**: When harald exits, tmux sessions persist (by design per spec), but hook configs in `.claude/settings.local.json` are never cleaned up. Stale hooks will cause errors in future Claude Code runs.
 - **PreToolUse hook not configured**: The hook config in `write_hook_config` registers `PermissionRequest`, `PostToolUse`, `PostToolUseFailure`, `Stop`, `Notification` -- but NOT `PreToolUse`. The spec lists it as a hooked event for sidebar status updates.
 
 ### Code Quality Notes

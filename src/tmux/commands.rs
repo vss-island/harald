@@ -167,7 +167,7 @@ pub async fn paste(pane_id: &str, text: &str) -> Result<()> {
     // An escape could end the paste early and pass the rest off as typed keys.
     let text: String =
         text.chars().filter(|&c| !c.is_control() || matches!(c, '\n' | '\r' | '\t')).collect();
-    let buffer = format!("herald-{}", uuid::Uuid::new_v4());
+    let buffer = format!("harald-{}", uuid::Uuid::new_v4());
     // Through standard input, because arguments have a size limit.
     let mut load = tokio::process::Command::new("tmux")
         .args(["load-buffer", "-b", &buffer, "-"])

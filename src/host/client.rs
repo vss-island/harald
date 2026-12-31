@@ -1,4 +1,4 @@
-//! Herald's connection to a session host.
+//! Harald's connection to a session host.
 
 use std::io::ErrorKind;
 use std::net::Shutdown;
@@ -52,7 +52,7 @@ pub struct HostClient {
 
 /// Start a background host for `spec` and connect to it.
 pub fn launch(spec: &HostSpec, paths: &HostPaths, notify: Notify) -> Result<HostClient> {
-    let exe = std::env::current_exe().context("finding the herald binary")?;
+    let exe = std::env::current_exe().context("finding the harald binary")?;
     spec.save(&paths.spec)?;
     let started = start_host(&exe, paths).and_then(|mut child| {
         let client = HostClient::connect(paths, (spec.cols, spec.rows), notify);
@@ -60,7 +60,7 @@ pub fn launch(spec: &HostSpec, paths: &HostPaths, notify: Notify) -> Result<Host
             // Nobody would find it again. Its program ends with the terminal.
             let _ = child.kill();
         }
-        // Reap the host if it ends while this Herald is still running.
+        // Reap the host if it ends while this Harald is still running.
         std::thread::spawn(move || child.wait());
         client
     });
@@ -288,7 +288,7 @@ impl Shared {
         match event {
             Event::Hello { version } => {
                 if version != VERSION {
-                    tracing::warn!(version, "session was started by a different Herald version");
+                    tracing::warn!(version, "session was started by a different Harald version");
                 }
                 return;
             }

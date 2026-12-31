@@ -14,7 +14,7 @@ use super::parse::{parse, Diff};
 /// Larger diffs are cut off here, to keep the view responsive.
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
 
-/// Herald writes its hooks here, so an untracked copy is not the session's work.
+/// Harald writes its hooks here, so an untracked copy is not the session's work.
 pub const HOOK_SETTINGS: &str = ":(exclude,glob)**/.claude/settings.local.json";
 
 /// What to compare the files with.
@@ -208,7 +208,7 @@ pub struct Scratch(pub PathBuf);
 
 impl Scratch {
     pub async fn copy(index: &Path) -> Result<Self> {
-        let path = std::env::temp_dir().join(format!("herald-index-{}", uuid::Uuid::new_v4()));
+        let path = std::env::temp_dir().join(format!("harald-index-{}", uuid::Uuid::new_v4()));
         let scratch = Self(path);
         match tokio::fs::copy(index, &scratch.0).await {
             Ok(_) => {}
@@ -280,7 +280,7 @@ pub mod tests {
         sh(
             dir.path(),
             "git checkout -qb feature; echo f > feature.txt; git add .; git commit -qm feature
-             git worktree add -q -b herald/x wt HEAD
+             git worktree add -q -b harald/x wt HEAD
              echo later > later.txt; git add later.txt; git commit -qm later",
         );
         sh(&wt, "echo c > c.txt; git add .; git commit -qm c; echo d > d.txt");

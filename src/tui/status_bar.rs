@@ -52,7 +52,7 @@ impl<'a> StatusBar<'a> {
         let separator = || Span::styled(" │ ", Style::default().fg(theme::BORDER));
         let badge = Style::default().fg(Color::Black).bg(theme::ACCENT).add_modifier(Modifier::BOLD);
         let mut line = Line::from(vec![
-            Span::styled(" herald ", badge),
+            Span::styled(" harald ", badge),
             Span::styled(format!(" {}", self.focus_label), theme::accent()),
             separator(),
         ]);

@@ -9,7 +9,7 @@ expression: "render_to_string(&dialog(), 80, 24)"
 
   ╭ New Session ─────────────────────────────────────────────────────────────╮
   │ Project     Type to search, or a path like ~/code                        │
-  │             herald  /code/herald                                         │
+  │             harald  /code/harald                                         │
   │           ▌ website  /code/website                                       │
   │             api  /work/api                                               │
   │                                                                          │

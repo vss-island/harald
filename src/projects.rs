@@ -30,7 +30,7 @@ impl Projects {
         projects
     }
 
-    /// Read the file again, because another Herald may have changed it.
+    /// Read the file again, because another Harald may have changed it.
     pub fn reload(&mut self) {
         let Some(file) = &self.file else { return };
         match std::fs::read(file) {
@@ -201,7 +201,7 @@ mod tests {
         let file = dir.path().join("new/projects.json");
         let mut projects = Projects::load(file.clone());
         projects.record(Path::new("/a"), false).unwrap();
-        // Another Herald adds one in the meantime.
+        // Another Harald adds one in the meantime.
         Projects::load(file.clone()).record(Path::new("/b"), false).unwrap();
         projects.record(Path::new("/a"), true).unwrap();
 

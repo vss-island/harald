@@ -65,7 +65,7 @@ fn pty_size(cols: u16, rows: u16) -> PtySize {
 
 /// Entry point of the `__host` subcommand.
 pub fn run(spec_path: &Path) -> Result<()> {
-    // Leave the terminal Herald runs in, so closing it does not end the session.
+    // Leave the terminal Harald runs in, so closing it does not end the session.
     // SAFETY: this only affects this process and has no preconditions.
     unsafe {
         libc::setsid();
@@ -158,7 +158,7 @@ fn start_program(spec: &HostSpec) -> Result<Program> {
     cmd.umask(crate::user_umask());
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
-    // The program is not inside the tmux Herald may have been started from.
+    // The program is not inside the tmux Harald may have been started from.
     for name in ["TMUX", "TMUX_PANE", "TERM_PROGRAM", "TERM_PROGRAM_VERSION"] {
         cmd.env_remove(name);
     }
