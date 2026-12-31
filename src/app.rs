@@ -7,6 +7,7 @@ use anyhow::Context;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
+use ratatui::text::{Line, Span};
 use ratatui::widgets::Widget;
 use tokio::sync::mpsc;
 
@@ -27,11 +28,12 @@ use crate::session::manager::SessionManager;
 use crate::session::model::{SessionId, SessionStatus};
 use crate::session::state_machine::{self, SessionEvent};
 use crate::tui::dialogs::{DialogField, DialogKeyLabels, DialogTarget, NewSessionDialog, TextInput};
-use crate::tui::layout;
+use crate::tui::layout::{self, Areas};
 use crate::tui::main_area::{HostedArea, MainArea};
 use crate::tui::publish::{Progress, PublishDialog};
 use crate::tui::sidebar::{ProjectGroup, Sidebar, SidebarTarget};
 use crate::tui::status_bar::StatusBar;
+use crate::tui::theme;
 
 /// How long the user stops typing before keys count as commands again.
 const TYPING_PAUSE: Duration = Duration::from_secs(1);
@@ -185,7 +187,7 @@ pub struct App {
     pub captured_content: Option<String>,
     /// Session ID pending kill (processed async in the event loop)
     pub pending_kill: Option<SessionId>,
-    /// A session to kill once the user agrees to lose its worktree.
+    /// A session to kill once the user confirms it.
     confirming_kill: Option<SessionId>,
     /// When the user last typed after a session failed to start. What they type
     /// is meant for that session, so it must not work as commands here.
@@ -466,11 +468,12 @@ impl App {
         if self.is_typing_ahead() {
             return;
         }
+        self.note_seen();
         self.error = None;
         self.last_keypress = Instant::now();
         if let Some(id) = self.confirming_kill.take() {
             // Any other key only answers the question.
-            if key.code == KeyCode::Char('y') {
+            if key.code == KeyCode::Char('y') && key.modifiers.is_empty() {
                 self.pending_kill = Some(id);
             }
             return;
@@ -486,6 +489,12 @@ impl App {
 
     fn handle_sidebar_key(&mut self, key: KeyEvent) {
         let Some(action) = resolve_sidebar_action(&key, &self.keybindings.sidebar) else {
+            // Nothing is typed here, so the number is enough.
+            let key = match key.code {
+                KeyCode::Char('1'..='9') if key.modifiers.is_empty() => KeyEvent::new(key.code, KeyModifiers::ALT),
+                _ => key,
+            };
+            self.switch_session(&key);
             return;
         };
         match action {
@@ -533,16 +542,44 @@ impl App {
                 }
             }
             SidebarAction::KillSession => {
-                if let Some(id) = self.session_ids().get(self.sidebar_index).cloned() {
-                    if self.session_manager.kill_deletes_worktree(&id) {
-                        self.confirming_kill = Some(id);
-                    } else {
-                        self.pending_kill = Some(id);
-                    }
-                }
+                // Always ask: this cannot be undone, and people press Ctrl+W
+                // out of habit, because it deletes a word in Claude Code.
+                self.confirming_kill = self.session_ids().get(self.sidebar_index).cloned();
             }
             SidebarAction::ViewDiff => self.open_diff(),
         }
+    }
+
+    /// Open another session if the key asks for one, the way browsers switch
+    /// tabs: the next, the previous, or one by number, where 9 is the last.
+    fn switch_session(&mut self, key: &KeyEvent) -> bool {
+        let keys = &self.keybindings.main_area;
+        let ids = self.session_ids();
+        let count = ids.len();
+        let current = match self.focus {
+            Focus::MainArea => ids.iter().position(|id| Some(id) == self.active_session_id.as_ref()),
+            _ => Some(self.sidebar_index),
+        };
+        let index = if config::key_matches(key, &keys.next_session) {
+            current.map_or(0, |i| (i + 1) % count.max(1))
+        } else if config::key_matches(key, &keys.previous_session) {
+            current.map_or(0, |i| (i + count.max(1) - 1) % count.max(1))
+        } else {
+            match key.code {
+                KeyCode::Char('9') if key.modifiers == KeyModifiers::ALT => count.saturating_sub(1),
+                KeyCode::Char(c @ '1'..='8') if key.modifiers == KeyModifiers::ALT => {
+                    c as usize - '1' as usize
+                }
+                _ => return false,
+            }
+        };
+        if let Some(id) = ids.get(index).cloned() {
+            self.flush_key_batch();
+            if self.focus != Focus::MainArea || self.active_session_id.as_ref() != Some(&id) {
+                self.open_session(id);
+            }
+        }
+        true
     }
 
     /// Show a session, and make its project the one for new sessions.
@@ -976,10 +1013,10 @@ impl App {
         let at = Position::new(mouse.column, mouse.row);
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
+                self.note_seen();
                 let error = self.error.take().is_some() | self.confirming_kill.take().is_some();
                 self.last_keypress = Instant::now();
-                let status =
-                    layout::split_content_status(layout::split_main_sidebar(self.screen_area).0).1;
+                let status = layout::split(self.screen_area).status;
                 // An error or question covers the hints. Clicking it only dismisses it.
                 if !(error && status.contains(at)) {
                     self.click(at, mouse).await;
@@ -999,8 +1036,7 @@ impl App {
         if self.focus == Focus::Dialog {
             return self.click_dialog(at);
         }
-        let (main, sidebar) = layout::split_main_sidebar(self.screen_area);
-        let (content, status) = layout::split_content_status(main);
+        let Areas { content, sidebar, status } = layout::split(self.screen_area);
         if let Some(dialog) = &mut self.publish {
             // Nothing else until it is closed.
             if let Some(code) = dialog.click(content, at) {
@@ -1035,7 +1071,7 @@ impl App {
             }
         } else if status.contains(at) {
             let action = self
-                .with_status_bar(|bar| bar.hint_at(at.x - status.x))
+                .with_status_bar(|bar| bar.hint_at(at.x - status.x, status.width))
                 .and_then(|index| self.hints().get(index).map(|(_, action)| *action));
             match action {
                 Some(HintAction::Sidebar(key)) => {
@@ -1192,6 +1228,10 @@ impl App {
                 self.project = session.working_dir.clone();
             }
             self.new_session();
+            return;
+        }
+
+        if self.switch_session(&key) {
             return;
         }
 
@@ -1450,13 +1490,22 @@ impl App {
         if !self.is_idle() {
             return;
         }
-        if let Some(entry) = self.attention_queue.peek() {
-            self.active_session_id = Some(entry.session_id.clone());
-            if let Some(idx) = self.session_ids().iter().position(|id| id == &entry.session_id) {
-                self.sidebar_index = idx;
-                self.use_selected_project();
-            }
+        if let Some(id) = self.attention_queue.next_to_show().map(|e| e.session_id.clone()) {
+            self.attention_queue.mark_switched(&id);
+            self.active_session_id = Some(id);
+            self.select_active_session();
+            self.use_selected_project();
             self.focus = Focus::MainArea;
+        }
+    }
+
+    /// Remember that the user has seen what the session on screen waits for, so
+    /// that they are not taken back to it after leaving it.
+    fn note_seen(&mut self) {
+        if self.focus == Focus::MainArea {
+            if let Some(id) = &self.active_session_id {
+                self.attention_queue.mark_seen(id);
+            }
         }
     }
 
@@ -1497,45 +1546,52 @@ impl App {
 
     /// Render the full UI.
     pub fn render(&self, area: Rect, buf: &mut Buffer) {
-        let (main_area, sidebar_area) = layout::split_main_sidebar(area);
-        let (content_area, status_area) = layout::split_content_status(main_area);
+        let Areas { content, sidebar, status } = layout::split(area);
 
-        self.with_sidebar(|sidebar| Widget::render(sidebar, sidebar_area, buf));
+        self.with_sidebar(|widget| Widget::render(widget, sidebar, buf));
 
         // Render main area with raw captured content
+        let herald = || Line::from(theme::title("herald"));
         let title = if let Some(ref id) = self.active_session_id {
             self.session_manager
                 .get(id)
                 .map(|s| {
                     let age = format_elapsed(s.created_at.elapsed());
                     let dir = short_path(&s.working_dir);
-                    if s.prompt.is_empty() {
-                        format!("{} — {} — {}", s.nickname, dir, age)
-                    } else {
+                    let mut details = [String::new(), dir, age].join(theme::DOT);
+                    if !s.prompt.is_empty() {
                         let mut prompt: String = s.prompt.chars().take(40).collect();
                         if s.prompt.chars().nth(40).is_some() {
                             prompt.pop();
                             prompt.push('…');
                         }
-                        format!("{} — {} — {} — \"{}\"", s.nickname, dir, age, prompt)
+                        details.push_str(&format!("{}\"{prompt}\"", theme::DOT));
                     }
+                    let details = Span::styled(details, theme::dim());
+                    Line::from(vec![theme::title(s.nickname.clone()), details])
                 })
-                .unwrap_or_else(|| "herald".to_string())
+                .unwrap_or_else(herald)
         } else {
-            "herald".to_string()
+            herald()
         };
+        let focused = self.focus == Focus::MainArea;
         if let Some(view) = &self.diff {
-            view.render(content_area, buf);
+            view.render(content, buf);
             if let Some(dialog) = &self.publish {
-                Widget::render(dialog, content_area, buf);
+                Widget::render(dialog, content, buf);
             }
         } else if let Some(client) = self.active_hosted() {
             client.clear_dirty();
             let mut screen = client.screen();
-            HostedArea::new(&mut screen, &title).render(content_area, buf);
+            HostedArea::new(&mut screen, title, focused).render(content, buf);
         } else {
-            let main = MainArea::new(self.captured_content.clone(), title, self.scroll_offset);
-            Widget::render(main, content_area, buf);
+            // Spelled out, for those who don't know what ^ means.
+            let new_key = config::format_key(&self.keybindings.sidebar.new_session[0]);
+            let main = MainArea::new(self.captured_content.clone(), title, self.scroll_offset)
+                .focused(focused)
+                .covered(self.dialog.visible)
+                .new_session_key(new_key.replace('^', "Ctrl+"));
+            Widget::render(main, content, buf);
         }
 
         // Render dialog overlay if visible
@@ -1543,7 +1599,7 @@ impl App {
             Widget::render(&self.dialog, area, buf);
         }
 
-        self.with_status_bar(|bar| Widget::render(bar, status_area, buf));
+        self.with_status_bar(|bar| Widget::render(bar, status, buf));
     }
 
     /// The sidebar as it is now, for drawing it or for finding what was clicked.
@@ -1617,10 +1673,14 @@ impl App {
                 hint(&main_area.return_to_sidebar, "sidebar", HintAction::MainArea),
             ];
             if self.focus == Focus::MainArea {
-                // The keys that work there go first.
-                hints[1] = hint(&main_area.new_session, "new", HintAction::MainArea);
-                hints.swap(0, 1);
+                // Only the keys that work there, except for the changes, which
+                // can be clicked. Claude Code has its own Ctrl+W and Ctrl+Q.
+                hints.retain(|(_, action)| !matches!(action, HintAction::KeyOnly));
+                hints[0] = hint(&main_area.new_session, "new", HintAction::MainArea);
                 hints.rotate_right(1);
+                if self.session_manager.session_count() > 1 {
+                    hints.insert(2, hint(&main_area.next_session, "next", HintAction::MainArea));
+                }
             }
             hints
         }
@@ -1639,13 +1699,19 @@ impl App {
             .filter(|e| self.session_manager.get(&e.session_id).is_some())
             .count();
         let hints: Vec<String> = self.hints().into_iter().map(|(text, _)| text).collect();
-        let count = self.session_manager.session_count();
-        let bar = StatusBar::new(focus_label, count, attention_count, &hints);
+        let bar = StatusBar::new(focus_label, attention_count, &hints);
         let question = self
             .confirming_kill
             .as_ref()
             .and_then(|id| self.session_manager.get(id))
-            .map(|s| format!("y: kill and delete worktree and branch of {}, other keys: keep", s.nickname));
+            .map(|s| {
+                let kill = if self.session_manager.kill_deletes_worktree(&s.id) {
+                    "kill and delete worktree and branch of"
+                } else {
+                    "kill"
+                };
+                format!("y: {kill} {}, other keys: keep", s.nickname)
+            });
         f(bar.error(question.as_deref().or(self.error.as_deref())))
     }
 }
@@ -1675,7 +1741,7 @@ fn paste_into_field(input: &mut TextInput, text: &str) {
 
 /// The part of the terminal that shows the active session, with its border.
 fn content_area(area: Rect) -> Rect {
-    layout::split_content_status(layout::split_main_sidebar(area).0).0
+    layout::split(area).content
 }
 
 fn format_elapsed(d: Duration) -> String {
@@ -1826,7 +1892,7 @@ mod tests {
         app.handle_key(KeyEvent::from(KeyCode::Char('j'))).await;
         app.handle_key(KeyEvent::from(KeyCode::Tab)).await;
         assert_eq!(app.project, dir.path().join("two"));
-        assert!(app.hints()[1].0.contains("C-\\:new"));
+        assert!(app.hints()[1].0.contains("^T:new"));
 
         app.handle_key(KeyEvent::new(KeyCode::Char('4'), KeyModifiers::CONTROL)).await;
         assert_eq!(app.pending_launch.take().unwrap().project, dir.path().join("one"));
@@ -1841,6 +1907,57 @@ mod tests {
         assert_eq!(app.pending_launch.as_ref().unwrap().project, dir.path().join("one"));
         app.process_pending_launch().await;
         assert!(app.error.unwrap().contains("Not a directory"));
+    }
+
+    #[tokio::test]
+    async fn sessions_are_switched_like_browser_tabs() {
+        let mut app = make_app();
+        let next = KeyEvent::new(KeyCode::Char('}'), KeyModifiers::ALT);
+        let previous = KeyEvent::new(KeyCode::PageUp, KeyModifiers::CONTROL);
+        let number = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT);
+        for key in [next, previous, number('1'), number('9')] {
+            app.handle_key(key).await;
+            assert_eq!((app.focus, &app.active_session_id), (Focus::Sidebar, &None));
+        }
+        for id in ["one", "two", "three"] {
+            add_fake_session(&mut app, id);
+        }
+        let ids = app.session_ids();
+        // Terminals send Ctrl+] as Ctrl+5, and so on, which are not numbers.
+        for c in '1'..='9' {
+            app.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)).await;
+            assert_eq!((app.focus, &app.active_session_id), (Focus::Sidebar, &None));
+            // Ctrl+4 is Ctrl+\, which starts a session, as it does inside Claude.
+            assert_eq!(app.pending_launch.take().is_some(), c == '4');
+        }
+        // From the sidebar, a number is enough.
+        app.handle_key(KeyEvent::from(KeyCode::Char('2'))).await;
+        assert_eq!((app.focus, app.active_session_id.as_ref()), (Focus::MainArea, Some(&ids[1])));
+
+        let steps = [
+            (next, 2), (next, 0), (previous, 2), (number('1'), 0), (number('9'), 2), (number('5'), 2),
+        ];
+        for (key, index) in steps {
+            app.handle_key(key).await;
+            assert_eq!((app.active_session_id.as_ref(), app.sidebar_index), (Some(&ids[index]), index));
+        }
+        assert_eq!(app.focus, Focus::MainArea);
+
+        // A key chosen for new sessions goes before the numbers.
+        app.keybindings.main_area.new_session = vec![number('1')];
+        app.handle_key(number('1')).await;
+        assert_eq!(app.active_session_id.as_ref(), Some(&ids[2]));
+        assert!(app.pending_launch.take().is_some());
+
+        // Claude Code gets the plain number, and Ctrl+W, which deletes a word.
+        app.handle_key(KeyEvent::from(KeyCode::Char('1'))).await;
+        app.handle_key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL)).await;
+        assert_eq!(app.active_session_id.as_ref(), Some(&ids[2]));
+        assert!(app.pending_kill.is_none() && app.confirming_kill.is_none());
+        assert!(!app.hints().iter().any(|(text, _)| text.contains("kill")));
+        app.focus = Focus::Sidebar;
+        app.handle_key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL)).await;
+        assert_eq!(app.confirming_kill.as_ref(), Some(&ids[2]));
     }
 
     #[tokio::test]
@@ -1874,7 +1991,33 @@ mod tests {
         // After a pause, keys are commands again.
         app.typing_ahead = Instant::now().checked_sub(TYPING_PAUSE);
         app.handle_key(KeyEvent::from(KeyCode::Char('x'))).await;
-        assert!(app.pending_kill.is_some());
+        assert!(app.confirming_kill.is_some());
+    }
+
+    #[tokio::test]
+    async fn killing_any_session_asks_first() {
+        let mut app = make_app();
+        add_fake_session(&mut app, "s1");
+        for key in [
+            KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL),
+            KeyEvent::from(KeyCode::Char('x')),
+            KeyEvent::from(KeyCode::Delete),
+        ] {
+            app.handle_key(key).await;
+            let text = render_app(&app);
+            assert!(text.contains("y: kill test, other keys: keep"), "{text}");
+            // Pressed twice, it keeps the session.
+            app.handle_key(key).await;
+            assert!(app.pending_kill.is_none() && app.confirming_kill.is_none());
+
+            app.handle_key(key).await;
+            app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL)).await;
+            assert!(app.pending_kill.is_none() && app.confirming_kill.is_none());
+
+            app.handle_key(key).await;
+            app.handle_key(KeyEvent::from(KeyCode::Char('y'))).await;
+            assert_eq!(app.pending_kill.take(), Some(sid("s1")));
+        }
     }
 
     #[tokio::test]
@@ -2062,6 +2205,34 @@ mod tests {
         assert_eq!(app.focus, Focus::MainArea);
     }
 
+    #[tokio::test]
+    async fn the_user_is_taken_to_a_waiting_session_only_once() {
+        let mut app = make_app();
+        add_fake_session(&mut app, "s1");
+        add_fake_session(&mut app, "s2");
+        let leave = KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL);
+        let long_ago = || Instant::now() - Duration::from_secs(10);
+
+        // Seen because Herald switched to it.
+        app.last_keypress = long_ago();
+        app.handle_hook_event(make_hook("s1", HookEventName::PermissionRequest));
+        assert_eq!(app.focus, Focus::MainArea);
+        // Seen because it came while the user was there.
+        app.active_session_id = Some(sid("s2"));
+        app.handle_hook_event(make_hook("s2", HookEventName::PermissionRequest));
+        app.handle_key(leave).await;
+        assert_eq!(app.focus, Focus::Sidebar);
+        app.last_keypress = long_ago();
+        app.drain_all_buffers().await;
+        assert_eq!(app.focus, Focus::Sidebar);
+        assert_eq!(app.attention_queue.len(), 2);
+
+        // Something new counts again.
+        app.handle_hook_event(make_hook("s1", HookEventName::PostToolUseFailure));
+        assert_eq!(app.focus, Focus::MainArea);
+        assert_eq!(app.active_session_id, Some(sid("s1")));
+    }
+
     #[test]
     fn no_auto_switch_when_not_idle() {
         let mut app = make_app();
@@ -2196,8 +2367,8 @@ mod tests {
             for c in "cmy note".chars() {
                 app.handle_key(KeyEvent::from(KeyCode::Char(c))).await;
             }
-            let column = (0..112)
-                .find(|&x| app.with_status_bar(|bar| bar.hint_at(x)) == Some(hint))
+            let column = (0..160)
+                .find(|&x| app.with_status_bar(|bar| bar.hint_at(x, 160)) == Some(hint))
                 .unwrap();
             app.handle_mouse(click(column, 23)).await;
             let comments = match &app.diff {
@@ -2430,7 +2601,7 @@ mod tests {
         app.handle_key(press(KeyCode::Char('s'))).await;
         assert_eq!(app.focus, Focus::MainArea);
         assert_eq!(app.waiting_comments().len(), 1);
-        assert!(render_app(&app).contains("C-s:insert"));
+        assert!(render_app(&app).contains("^S insert"));
     }
 
     #[test]

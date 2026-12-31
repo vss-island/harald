@@ -2,27 +2,27 @@
 source: src/app.rs
 expression: output
 ---
-┌ herald ──────────────────────────────────────────────┐┌ Sessions (1) ────────┐
-│                                                      ││ tmp                + │
-│                                                      ││  ○ test [ready]      │
-│                                                      ││ herald           + n │
+╭ herald ──────────────────────────────────────────────╮╭ Sessions (1) ────────╮
+│                                                      ││ tmp ────────────── + │
+│                                                      ││ ○ test         ready │
+│                                                      ││ herald ──────── + ^T │
 │                                                      ││                      │
-│ ┌ New Session ─────────────────────────────────────────────────────────────┐ │
+│ ╭ New Session ─────────────────────────────────────────────────────────────╮ │
 │ │ Project     Type to search, or a path like ~/code                        │ │
-│ │           ▸ herald  /code/herald                                         │ │
+│ │           ▌ herald  /code/herald                                         │ │
 │ │                                                                          │ │
 │ │                                                                          │ │
 │ │                                                                          │ │
 │ │                                                                          │ │
 │ │                                                                          │ │
 │ │                                                                          │ │
-│ │ Run in    (•) This folder   (worktrees need a git commit)                │ │
+│ │ Run in    ● This folder   (worktrees need a git commit)                  │ │
 │ │ Name      Taken from your first message                                  │ │
 │ │                                                                          │ │
 │ │  Start (Enter)    Cancel (Esc)                                           │ │
-│ └ Up/Down:choose  Tab:options ─────────────────────────────────────────────┘ │
+│ ╰ ↑/↓ choose  Tab options ─────────────────────────────────────────────────╯ │
 │                                                      ││                      │
 │                                                      ││                      │
-│                                                      ││                      │
-└──────────────────────────────────────────────────────┘│ + Other project…   N │
- herald  NEW SESSION  | 1 sessions | all clear | q:quit └──────────────────────┘
+│                                                      ││ + Other project…  ^N │
+╰──────────────────────────────────────────────────────╯╰──────────────────────╯
+ herald  NEW SESSION │ ✓ all clear │ ^Q quit  ^T new  ^W kill  v changes

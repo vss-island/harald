@@ -1,8 +1,8 @@
 # Files and troubleshooting
 
-Herald shows errors in the status bar at the bottom. The log has more: open `latest.log` in the folder with the logs.
+Harald shows errors in the status bar at the bottom. The log has more: open `latest.log` in the folder with the logs.
 
-## Files Herald creates
+## Files Harald creates
 
 | What | Where |
 | --- | --- |
@@ -16,23 +16,23 @@ The data folder is `~/Library/Application Support` on macOS. On Linux it is `$XD
 
 ## A session stays at "ready"
 
-That is normal until you send its first message. If it doesn't change after that, Herald gets no news from it. Check that `python3 --version` works, because Claude Code uses Python to tell Herald what it is doing.
+That is normal until you send its first message. If it doesn't change after that, Harald gets no news from it. Check that `python3 --version` works, because Claude Code uses Python to tell Harald what it is doing.
 
 ## A session keeps showing "stopped" or "error"
 
-You [dismissed it](sessions.md#dismiss-an-alert) with `d`. It still works, and still comes up at its next error, permission prompt or finished turn. Restarting Herald resets the label.
+You [dismissed it](sessions.md#dismiss-an-alert) with `d`. It still works, and still comes up at its next error, permission prompt or finished turn. Restarting Harald resets the label.
 
-## Herald doesn't push
+## Harald doesn't push
 
 It refuses to push to the remote's main branch, and it needs a remote called `origin`. Start a session in a [new worktree](sessions.md#keep-sessions-apart-with-worktrees) to get a branch of its own.
 
 ## Some keys do nothing in a session
 
-In tmux, Herald doesn't pass on `Home`, `End`, `Delete` or the function keys, and it leaves out `Alt`. [Without tmux](native.md) they work.
+In tmux, Harald doesn't pass on `Home`, `End`, `Delete` or the function keys, and it leaves out `Alt`. [Without tmux](native.md) they work.
 
 ## A session doesn't fill the window
 
-Herald doesn't fit sessions in tmux to the size of your window. Sessions [without tmux](native.md) fill it.
+Harald doesn't fit sessions in tmux to the size of your window. Sessions [without tmux](native.md) fill it.
 
 ## The keys for the next and previous session do nothing
 

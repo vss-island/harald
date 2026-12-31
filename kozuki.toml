@@ -1,9 +1,11 @@
 # The documentation as a website, made by https://github.com/vss-island/kozuki
-title = "Herald"
+title = "Harald"
 repo = "https://github.com/vss-island/harald"
 source = "docs"
 out = "target/docs"
 base = "/harald/"
+symbol = "owl"
+theme = "orchid"
 
 [[action]]
 label = "Get started"

@@ -106,7 +106,15 @@ impl Herald {
     /// Wait until new sessions go to this project.
     fn wait_for_project(&self, name: &str) {
         let heading = format!("│ {name} ");
-        self.wait(name, |text| text.lines().any(|l| l.contains(&heading) && l.contains("+ n")));
+        self.wait(name, |text| text.lines().any(|l| l.contains(&heading) && l.contains("+ ^T")));
+    }
+
+    /// Wait until a session in the list has this status.
+    fn wait_for_status(&self, name: &str, status: &str) {
+        let (name, status) = (format!(" {name} "), format!(" {status} │"));
+        self.wait(&name, |text| {
+            text.lines().any(|l| l.contains(&name) && l.trim_end().ends_with(&status))
+        });
     }
 
     /// Start a session in the current project.
@@ -122,7 +130,7 @@ impl Herald {
         self.send("N");
         self.wait_for("New worktree");
         self.send("\t ");
-        self.wait_for("(•) New worktree");
+        self.wait_for("● New worktree");
         self.send("\r");
         self.wait_for("TERMINAL");
     }
@@ -239,11 +247,13 @@ fn session_survives_a_herald_crash() {
     herald.master.resize(pty_size(100, 30)).unwrap();
     herald.wait_for("size: 27 68");
 
-    // Ctrl+G, then x: the session and its files are gone.
+    // Ctrl+G, then x and y: the session and its files are gone.
     herald.send("\x07");
     herald.wait_for("SIDEBAR");
     herald.send("x");
-    herald.wait_for("Press 'n'");
+    herald.wait_for("y: kill");
+    herald.send("y");
+    herald.wait_for("Press Ctrl+T");
     assert_eq!(std::fs::read_dir(home.path().join("s")).unwrap().count(), 0);
 }
 
@@ -272,7 +282,9 @@ fn quitting_keeps_the_session_and_its_exit_is_shown() {
     herald.send("\x07");
     herald.wait_for("SIDEBAR");
     herald.send("x");
-    herald.wait_for("Press 'n'");
+    herald.wait_for("y: kill");
+    herald.send("y");
+    herald.wait_for("Press Ctrl+T");
 }
 
 /// Run a shell command in `dir` and return what it prints.
@@ -310,7 +322,7 @@ fn diff_comments_reach_the_prompt() {
     assert!(!herald.text().contains("say goodbye"));
     herald.send("\x13");
     herald.wait_for("say goodbye^[[201~");
-    herald.wait(":quit", |text| !text.contains("insert comments"));
+    herald.wait("^Q quit", |text| !text.contains("insert comments"));
     herald.wait_for("Please address these review comments");
 }
 
@@ -433,18 +445,18 @@ fn sessions_are_named_after_their_first_message() {
     let mut herald = Herald::start(home.path());
     herald.new_session();
     herald.wait_for("hello");
-    herald.wait_for("new-session [ready]");
+    herald.wait_for_status("new-session", "ready");
     // A second one in the same folder, which must not be mistaken for it.
     herald.send("\x07");
     herald.new_session();
-    herald.wait_for("new-session-2 [ready]");
+    herald.wait_for_status("new-session-2", "ready");
     herald.send("please add a button\r");
-    herald.wait_for("add-button [running]");
-    herald.wait_for("new-session [ready]");
+    herald.wait_for_status("add-button", "running");
+    herald.wait_for_status("new-session", "ready");
     herald.send("something else\r");
-    herald.click("new-session [");
+    herald.click("○ new-session ");
     herald.send("fix the login bug\r");
-    herald.wait_for("fix-login-bug [running]");
+    herald.wait_for_status("fix-login-bug", "running");
     drop(herald);
 
     let herald = Herald::start(home.path());
@@ -460,29 +472,29 @@ fn sessions_can_be_started_and_opened_with_the_mouse() {
         "git init -q . && git -c user.name=a -c user.email=a@b commit -q --allow-empty -m x",
     );
     let mut herald = Herald::start(home.path());
-    herald.click("+ n");
+    herald.click("+ ^T");
     herald.wait_for("TERMINAL");
     herald.wait_for("args:");
     herald.click("+ Other project…");
     herald.wait_for("NEW SESSION");
     herald.click("New worktree");
-    herald.wait_for("(•) New worktree");
+    herald.wait_for("● New worktree");
     herald.click("Taken from");
     herald.send("mine");
     herald.click("Start (");
-    herald.wait_for("▸○ mine");
+    herald.wait_for("▌○ mine");
     // The choice of a worktree is remembered.
-    herald.wait_for("+ worktree n");
+    herald.wait_for("+ worktree ^T");
     assert_eq!(sh(home.path(), "git worktree list").lines().count(), 2);
 
-    herald.click("new-session [");
-    herald.wait_for("▸○ new-session");
+    herald.click("○ new-session ");
+    herald.wait_for("▌○ new-session");
     herald.wait_for("TERMINAL");
-    herald.click(":sidebar");
+    herald.click("^G sidebar");
     herald.wait_for("SIDEBAR");
-    herald.click(":changes");
+    herald.click("v changes");
     herald.wait_for("CHANGES");
-    herald.click("mine [");
+    herald.click("○ mine ");
     herald.wait_for("TERMINAL");
     herald.click("+ Other project…");
     herald.wait_for("NEW SESSION");
@@ -534,14 +546,9 @@ fn a_failed_kill_keeps_the_worktree() {
     sh(home.path(), &format!("kill -CONT {host}"));
     herald.wait_for("stopped");
     herald.send("x");
-    // It may just have ended by itself, because of the first attempt. Then its
-    // worktree is kept, and there is nothing to ask.
-    let question = "y: kill and delete worktree";
-    herald.wait("the end", |text| text.contains(question) || text.contains("Press 'n'"));
-    if herald.text().contains(question) {
-        herald.send("y");
-    }
-    herald.wait_for("Press 'n'");
+    herald.wait_for("y: kill");
+    herald.send("y");
+    herald.wait_for("Press Ctrl+T");
     assert_eq!(sh(home.path(), &format!("ps -o pid= -p {program}")), "");
 }
 
@@ -563,14 +570,14 @@ fn killing_a_session_with_a_worktree_asks_first() {
     herald.send("x");
     herald.wait_for("y: kill and delete worktree");
     herald.send("n");
-    herald.wait_for("q:quit");
+    herald.wait_for("^Q quit");
     herald.wait_for("Sessions (1)");
     assert_eq!(worktrees(), 2);
 
     herald.send("x");
     herald.wait_for("y: kill and delete worktree");
     herald.send("y");
-    herald.wait_for("Press 'n'");
+    herald.wait_for("Press Ctrl+T");
     assert_eq!(worktrees(), 1);
     assert_eq!(sh(home.path(), "git branch --list 'herald/*'"), "");
 }

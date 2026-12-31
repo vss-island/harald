@@ -1,29 +1,6 @@
 # Keys and mouse
 
-The focus is on the sidebar when Herald starts. Most keys can be changed in the [settings](settings.md). The keys of the view with changes are in [Review changes](changes.md#keys).
-
-Sessions work like browser tabs, with the keys a browser uses where possible. Terminals keep Cmd shortcuts and `Ctrl+Tab` for their own tabs, so Herald uses Ctrl or Alt instead. On the screen, `^` means Ctrl.
-
-## In the sidebar and in a session
-
-| Key | Action |
-|-----|--------|
-| `Ctrl+t` | New session in the current project |
-| `Alt+Shift+]` / `Ctrl+PageDown` | Next session |
-| `Alt+Shift+[` / `Ctrl+PageUp` | Previous session |
-| `Alt+1` to `Alt+8` | Open that session, counting from the top of the sidebar |
-| `Alt+9` | Open the last session |
-
-`Ctrl+t` doesn't reach Claude Code, which uses it to show or hide its task list. You can [give it back](settings.md#give-ctrlt-back-to-claude-code).
-
-### Set up the Option key on a Mac
-
-On a Mac, Alt is the Option key. Until your terminal treats it as Alt, it types characters such as `’` and `¡` instead.
-
-- **Terminal and iTerm2:** [set Option to act as Meta](https://code.claude.com/docs/en/terminal-config#enable-option-key-shortcuts-on-macos).
-- **Ghostty:** add `macos-option-as-alt = true` to its config, unless your keyboard layout is U.S., where that is the default.
-
-`Ctrl+g` and then a number opens a session whatever the setting. In Mac Terminal, `Ctrl+PageDown` and `Ctrl+PageUp` scroll instead of switching sessions.
+The focus is on the sidebar when Harald starts. Many keys are the same as in a web browser, with Ctrl in place of Cmd on a Mac. Most keys can be changed in the [settings](settings.md). The keys of the view with changes are in [Review changes](changes.md#keys).
 
 ## Sidebar
 
@@ -34,14 +11,14 @@ On a Mac, Alt is the Option key. Until your terminal treats it as Alt, it types 
 | `j` / `↓` | Select next session |
 | `k` / `↑` | Select previous session |
 | `Enter` | Focus selected session in main area |
-| `1` to `9` | Open a session by number, as with Alt |
+| `1` to `9` | Open a session by its place in the list. `9` is the last one |
 | `Tab` | Switch to main area |
 | `v` | View the selected session's changes |
 | `d` | Dismiss attention alert for selected session |
-| `Ctrl+w` / `x` / `Delete` | Kill selected session. Herald asks first: `y` kills it, any other key keeps it. If it has a worktree of its own, that and its branch are deleted too |
-| `Ctrl+q` / `q` / `Ctrl+c` | Quit Herald (sessions keep running) |
+| `Ctrl+w` / `x` / `Delete` | Kill selected session, with its worktree and branch if it has its own. Harald asks first: `y` kills it, any other key keeps it |
+| `Ctrl+q` / `q` / `Ctrl+c` | Quit Harald (sessions keep running) |
 
-The sidebar groups sessions by project. The current project is that of the selected session. When Herald starts, it is the folder you started it in, or the last project you used if that folder is not in a git repository. A new session also uses a new worktree if the last session in that project did.
+The sidebar groups sessions by project. The current project is that of the selected session. When Harald starts, it is the folder you started it in, or the last project you used if that folder is not in a git repository. `Ctrl+t` also uses a new worktree if the last session in that project did.
 
 ## New session form
 
@@ -63,6 +40,20 @@ Click a session to open it, a project's name to start one there, `+ Other projec
 |-----|--------|
 | `Ctrl+g` | Return to sidebar |
 | `Ctrl+t` / `Ctrl+\` | New session in the same project |
+| `Alt+Shift+]` / `Ctrl+PageDown` | Next session. Also works in the sidebar |
+| `Alt+Shift+[` / `Ctrl+PageUp` | Previous session. Also works in the sidebar |
+| `Alt+1` to `Alt+9` | Open a session by its place in the list. `Alt+9` is the last one |
 | `PageUp` / `PageDown` | Scroll |
 | `Ctrl+s` | Put your [comments](changes.md#comment-on-a-line) in the prompt, when there are any |
-| Any other key | Forwarded to the active Claude Code session. That includes `Ctrl+w`, which deletes a word there, so close a session from the sidebar |
+| Any other key | Forwarded to the active Claude Code session. That includes `Ctrl+w`, which deletes a word there, so kill a session from the sidebar |
+
+Claude Code uses `Ctrl+t` too, to show or hide its task list. To give the key back to it, set `new_session = "ctrl+\\"` under `[keys.main_area]` in the [settings](settings.md#keys).
+
+### Set up the Option key on a Mac
+
+On a Mac, Alt is the Option key. Until your terminal passes it on as Alt or Meta, it types characters such as `’` and `¡` instead.
+
+- **Terminal and iTerm2:** [set Option to act as Meta](https://code.claude.com/docs/en/terminal-config#enable-option-key-shortcuts-on-macos).
+- **Ghostty:** add `macos-option-as-alt = true` to its config, unless your keyboard layout is U.S., where that is the default.
+
+Without that, press `Ctrl+g` and then a number. The Terminal app also doesn't pass on `Ctrl+PageDown` and `Ctrl+PageUp`.

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Herald hook script — receives Claude Code hook events on stdin,
-buffers a redacted copy to file, delivers full event to Unix socket.
+"""Herald hook script — receives Claude Code hook events on stdin and
+delivers them to Herald's Unix socket. If Herald is not there, a redacted copy goes
+to a buffer file, which Herald reads when it is back.
 
 Environment variables (set by herald when configuring hooks):
     CLAUDE_SESSION_ID  — session UUID
@@ -12,6 +13,20 @@ import os
 import socket
 import sys
 import fcntl
+
+def deliver(socket_path, session_id, event_raw):
+    """Send the event to Herald. Returns whether that worked."""
+    try:
+        event = json.loads(event_raw)
+        # Herald knows the session by its own id, not by Claude Code's.
+        event["session_id"] = session_id
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(2)
+            s.connect(socket_path)
+            s.sendall((json.dumps(event) + "\n").encode())
+        return True
+    except (OSError, ValueError, TypeError):
+        return False
 
 def main():
     session_id = os.environ.get("CLAUDE_SESSION_ID", "unknown")
@@ -25,6 +40,11 @@ def main():
     # Read full event from stdin
     event_raw = sys.stdin.read().strip()
     if not event_raw:
+        return
+
+    # An event in the buffer is delivered later, so one that Herald has received
+    # must not be there: it would undo what has happened since.
+    if deliver(socket_path, session_id, event_raw):
         return
 
     # Redact: keep only routing fields, never persist tool_input.
@@ -65,22 +85,6 @@ def main():
             pass
     except OSError:
         pass
-
-    # Deliver event to Unix socket with herald's session_id
-    if socket_path and os.path.exists(socket_path):
-        try:
-            # Replace session_id in the full event for socket delivery too
-            event_for_socket = json.loads(event_raw)
-            event_for_socket["session_id"] = session_id
-            payload = json.dumps(event_for_socket)
-
-            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            s.settimeout(2)
-            s.connect(socket_path)
-            s.sendall((payload + "\n").encode())
-            s.close()
-        except (OSError, socket.error, json.JSONDecodeError):
-            pass  # Event is in the buffer file as fallback
 
 if __name__ == "__main__":
     main()

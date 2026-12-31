@@ -1,22 +1,6 @@
 # Herald
 
-```
-        /\  ||  /\
-       /  \ || /  \
-      / /\ \||/ /\ \
-     |  \/  \/  \/  |
-      \   .-""-.   /
-       \ / (00) \ /
-        |  \__/  |
-       /|""||||""|\
-      / |  ||||  | \
-     /  | /    \ |  \
-    /  /| |    | |\  \
-   /__/ | |    | | \__\
-        |_|    |_|
-    ═══════════════════
-        H E R A L D
-```
+<p align="center"><img src="docs/logo.png" width="352" alt="A stone king with a big teal beard on his throne, above the name Herald"></p>
 
 A TUI session orchestrator for [Claude Code](https://docs.anthropic.com/en/docs/claude-code).
 
@@ -58,7 +42,7 @@ Once Herald is running:
 2. Type your first message. The session is named after it.
 3. To start somewhere else, press **Ctrl+n** in the sidebar: search your recent projects or type a path, and press **Enter**. You can also run the session in a new git worktree there.
 4. When a session needs attention and you are in the sidebar, it appears in the main area. Type your response directly.
-5. Press **Ctrl+g** to return to the sidebar and check on other sessions, **Ctrl+t** to start another one, or **Option+Shift+]** (Alt+Shift+] on Linux) to move to the next one.
+5. Press **Ctrl+g** to return to the sidebar and check on other sessions, **Ctrl+t** to start another one, or **Option+Shift+]** (Alt+Shift+] on Linux) to move to the next one. On a Mac, [set up the Option key](docs/keys.md#set-up-the-option-key-on-a-mac) first.
 
 ## Documentation
 

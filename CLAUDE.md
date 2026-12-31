@@ -17,6 +17,31 @@ cargo insta review             # Review snapshot test changes
 
 **Prerequisites:** tmux 3.0+ (not for the native backend), Claude Code CLI (`claude`) in PATH, Rust 1.92+.
 
+## Try your change in the real app
+
+Before calling a change to Herald done, use it. `scripts/drive/drive.py` runs the real Herald with the real Claude Code, in a home folder of its own and without an account (a stand-in answers instead of the API). It needs tmux.
+
+```bash
+cargo build
+drive=scripts/drive/drive.py
+python3 $drive check                       # Walk through the main features (~20 s); CI runs this too
+python3 $drive check crash publish         # Only these scenarios
+
+python3 $drive start                       # Or use it by hand, on a sample project
+python3 $drive key n                       # Keys have tmux names: C-g, Enter, Escape, Down
+python3 $drive wait 'manual mode on'       # Prints the screen once the text shows
+python3 $drive type 'write: a.txt hello'   # Makes Claude ask to create a file; `run: <command>` runs one
+python3 $drive key Enter
+python3 $drive click '+ Other project'
+python3 $drive screen                      # The screen as text
+python3 $drive shot /tmp/herald.png        # ... or as a picture, to look at layout and colours
+python3 $drive stop                        # Always do this at the end
+```
+
+`scripts/drive/fake_api.py` lists the messages the stand-in understands. When you add a feature, or fix a bug that shows on screen, add a scenario to `scripts/drive/check.py`. Use `--name` to run several at once.
+
+Not covered: a signed-in account (login, real answers) and opening a pull request on GitHub.
+
 ## Architecture
 
 Herald is a TUI session orchestrator that manages multiple concurrent Claude Code sessions from a single terminal. It auto-surfaces sessions needing human attention (errors > permission prompts > completions).
@@ -25,7 +50,7 @@ Herald is a TUI session orchestrator that manages multiple concurrent Claude Cod
 
 1. **Session launch** — `SessionManager::launch()` creates a tmux window, writes the hooks to a settings file of its own in the runtime directory, runs `claude --settings <file>`, spawns a `HookListener`
 2. **Event reception** — Claude Code fires hook events → hook script (Python/Bash) forwards via Unix domain socket → `HookListener` deserializes and sends to `AttentionQueue`
-3. **Priority queue** — `AttentionQueue` maintains at most one entry per session, with priority replacement, error debounce (2s), and fairness cooldown (5s per tier)
+3. **Priority queue** — `AttentionQueue` maintains at most one entry per session, with priority replacement, error debounce (2s), and a cooldown (5s per tier) in which a session is listed but not switched to. Herald switches to an entry at most once
 4. **Rendering** — Event loop (`main.rs`) uses `tokio::select!` over keyboard events, hook events, and render ticks. `App::render()` draws sidebar + main area via ratatui
 
 ### Key Modules
@@ -42,6 +67,8 @@ Herald is a TUI session orchestrator that manages multiple concurrent Claude Cod
 | `src/input/batcher.rs` | Keystroke batching — literal keys batched and flushed after 8ms to reduce tmux spawns |
 | `src/input/tmux_keys.rs` | Key-to-tmux escape sequence mapping |
 | `src/tui/sidebar.rs` | Session list, grouped by project, with status-colored indicators |
+| `src/tui/theme.rs` | Colors, borders and key hints for the whole screen. Use these instead of picking colors |
+| `src/tui/logo.rs` | The king on the empty screen, as pixels. `docs/logo.png` is a copy for the README |
 | `src/tui/dialogs.rs` | Text fields, and the dialog to start a session in another project |
 | `src/tmux/commands.rs` | tmux CLI wrappers |
 | `src/host/server.rs` | Native backend: background process that owns one session's terminal (`herald __host <spec>`) |
@@ -50,6 +77,7 @@ Herald is a TUI session orchestrator that manages multiple concurrent Claude Cod
 | `src/host/protocol.rs` | Host/client framing. Hosts outlive upgrades, so keep it compatible |
 | `src/input/term_keys.rs` | Key, paste and mouse wheel encoding for hosted sessions |
 | `src/diff/` | Diff view: `load.rs` runs git, `parse.rs` parses its output, `comment.rs` turns comments on lines into a prompt, `publish.rs` commits, pushes and opens pull requests, `view.rs` holds state and draws |
+| `scripts/drive/` | Runs the real app from a script, for testing by hand and in CI |
 | `scripts/herald-hook.py` | Primary hook script (Python); `herald-hook.sh` is the bash fallback |
 
 ### Session Backends
@@ -75,8 +103,8 @@ Any → Error (on unrecoverable failure)
 
 `App` uses a `Focus` enum (`Sidebar | MainArea | Dialog | Diff`) to route all keyboard input:
 
-- **Sidebar** — session navigation (j/k/Enter), new session (n, or N to choose where), kill (x), dismiss (d), view changes (v), quit (q)
-- **MainArea** — all keys forwarded to tmux pane except `Ctrl+G` (return to sidebar) and `Ctrl+\` (new session)
+- **Sidebar** — session navigation (j/k/Enter), new session (Ctrl+T, or Ctrl+N to choose where), kill (Ctrl+W), dismiss (d), view changes (v), quit (Ctrl+Q)
+- **MainArea** — all keys forwarded to tmux pane except `Ctrl+G` (return to sidebar), `Ctrl+T` or `Ctrl+\` (new session), and the keys that switch sessions (`Alt+}`, `Alt+{`, `Ctrl+PageDown`/`PageUp`, `Alt+1` to `9`)
 - **Dialog** — text field editing with Tab for field cycling and path completion
 - **Diff** — view of a session's changes, drawn over the main area. Comments on lines can be put in the session's prompt
 

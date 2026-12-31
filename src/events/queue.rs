@@ -11,6 +11,10 @@ pub struct QueueEntry {
     pub priority: Priority,
     pub reason: AttentionReason,
     pub entered_at: Instant,
+    /// The user has been in the session since, so it must not be opened for them.
+    seen: bool,
+    /// When Herald may switch to the session.
+    switch_after: Instant,
 }
 
 /// Priority queue with fairness, debounce, and resolution-based clearing.
@@ -20,11 +24,13 @@ pub struct QueueEntry {
 /// - Higher priority events replace lower ones
 /// - Entries persist until resolved (not cleared by focus)
 /// - Same-session errors debounced within 2 seconds
-/// - Re-entry cooldown of 5 seconds per priority tier
+/// - Herald switches to an entry once at most, and not within 5 seconds of an
+///   earlier entry of the session in the same priority tier
 /// - Stale entries (>5 min) can be manually dismissed
 pub struct AttentionQueue {
     entries: HashMap<SessionId, QueueEntry>,
-    /// Last time a session entered a given priority tier (for fairness cooldown)
+    /// When a session last entered a priority tier outside the cooldown, or was
+    /// switched to for it, whichever is later
     last_entry_time: HashMap<(SessionId, Priority), Instant>,
     /// Debounce window for error coalescing
     debounce_duration: Duration,
@@ -77,13 +83,13 @@ impl AttentionQueue {
             return false;
         }
 
-        // Check fairness cooldown
+        // Within the cooldown the session is listed, but not switched to, so that
+        // it cannot keep pulling the user to it.
         let tier_key = (event.session_id.clone(), priority);
-        if let Some(&last_time) = self.last_entry_time.get(&tier_key) {
-            if now.duration_since(last_time) < self.fairness_cooldown {
-                return false; // Cooldown not expired
-            }
-        }
+        let switch_after = match self.last_entry_time.get(&tier_key) {
+            Some(&last) => now.max(last + self.fairness_cooldown),
+            None => now,
+        };
 
         // Check debounce for errors
         if priority == Priority::Critical {
@@ -97,9 +103,10 @@ impl AttentionQueue {
             }
         }
 
-        // Only replace if new priority >= existing
+        // Only replace if new priority >= existing. What the user has seen makes
+        // way for anything new.
         if let Some(existing) = self.entries.get(&event.session_id) {
-            if priority < existing.priority {
+            if priority < existing.priority && !existing.seen {
                 return false;
             }
         }
@@ -124,9 +131,13 @@ impl AttentionQueue {
                 priority,
                 reason,
                 entered_at: now,
+                seen: false,
+                switch_after,
             },
         );
-        self.last_entry_time.insert(tier_key, now);
+        if switch_after == now {
+            self.last_entry_time.insert(tier_key, now);
+        }
         true
     }
 
@@ -184,11 +195,32 @@ impl AttentionQueue {
         self.entries.remove(session_id).is_some()
     }
 
-    /// Get the highest-priority entry, respecting FIFO within tiers.
-    pub fn peek(&self) -> Option<&QueueEntry> {
-        self.entries
-            .values()
-            .max_by(|a, b| a.priority.cmp(&b.priority).then(b.entered_at.cmp(&a.entered_at)))
+    /// The user is in this session, so there is no need to take them there.
+    pub fn mark_seen(&mut self, session_id: &SessionId) {
+        if let Some(entry) = self.entries.get_mut(session_id) {
+            entry.seen = true;
+        }
+    }
+
+    /// Herald is taking the user to this session.
+    pub fn mark_switched(&mut self, session_id: &SessionId) {
+        self.mark_switched_at(session_id, Instant::now());
+    }
+
+    fn mark_switched_at(&mut self, session_id: &SessionId, now: Instant) {
+        self.mark_seen(session_id);
+        if let Some(entry) = self.entries.get(session_id) {
+            self.last_entry_time.insert((session_id.clone(), entry.priority), now);
+        }
+    }
+
+    /// The most urgent session that the user should be taken to.
+    pub fn next_to_show(&self) -> Option<&QueueEntry> {
+        self.next_to_show_at(Instant::now())
+    }
+
+    fn next_to_show_at(&self, now: Instant) -> Option<&QueueEntry> {
+        self.entries_sorted().into_iter().find(|e| !e.seen && e.switch_after <= now)
     }
 
     /// Get all entries sorted by priority (desc) then entry time (asc).
@@ -215,6 +247,10 @@ impl AttentionQueue {
         self.entries
             .get(session_id)
             .is_some_and(|e| now.duration_since(e.entered_at) > threshold)
+    }
+
+    fn peek(&self) -> Option<&QueueEntry> {
+        self.entries_sorted().first().copied()
     }
 
     pub fn len(&self) -> usize {
@@ -515,7 +551,7 @@ mod tests {
     // ── Fairness cooldown ──
 
     #[test]
-    fn fairness_cooldown_blocks_rapid_reentry() {
+    fn rapid_reentry_is_listed_but_not_switched_to() {
         let mut q = AttentionQueue::with_config(
             Duration::ZERO,
             Duration::from_secs(5),
@@ -532,7 +568,19 @@ mod tests {
 
         // Try to re-enter same tier within cooldown
         let e2 = make_event("s1", HookEventName::PermissionRequest, Some("t2"));
-        assert!(!q.process_event_at(&e2, now + Duration::from_secs(2)));
+        assert!(q.process_event_at(&e2, now + Duration::from_secs(2)));
+        assert_eq!(q.len(), 1);
+        assert!(q.next_to_show_at(now + Duration::from_secs(4)).is_none());
+        assert!(q.next_to_show_at(now + Duration::from_secs(5)).is_some());
+
+        // The late switch starts a cooldown of its own
+        q.mark_switched_at(&sid("s1"), now + Duration::from_secs(5));
+        let resolve = make_event("s1", HookEventName::PostToolUse, Some("t2"));
+        q.process_event_at(&resolve, now + Duration::from_secs(6));
+        let e3 = make_event("s1", HookEventName::PermissionRequest, Some("t3"));
+        assert!(q.process_event_at(&e3, now + Duration::from_secs(6)));
+        assert!(q.next_to_show_at(now + Duration::from_secs(9)).is_none());
+        assert!(q.next_to_show_at(now + Duration::from_secs(10)).is_some());
     }
 
     #[test]
@@ -551,6 +599,18 @@ mod tests {
         // Re-enter after cooldown expired
         let e2 = make_event("s1", HookEventName::PermissionRequest, Some("t2"));
         assert!(q.process_event_at(&e2, now + Duration::from_secs(6)));
+    }
+
+    #[test]
+    fn a_seen_error_makes_way_for_a_prompt() {
+        let mut q = AttentionQueue::new();
+        let ask = make_event("s1", HookEventName::PermissionRequest, Some("t1"));
+        q.process_event(&make_event("s1", HookEventName::PostToolUseFailure, None));
+        assert!(!q.process_event(&ask));
+        q.mark_seen(&sid("s1"));
+        assert!(q.next_to_show().is_none());
+        assert!(q.process_event(&ask));
+        assert_eq!(q.next_to_show().unwrap().priority, Priority::High);
     }
 
     // ── Stale entries ──

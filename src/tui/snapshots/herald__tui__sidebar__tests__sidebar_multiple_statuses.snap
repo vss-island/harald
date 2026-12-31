@@ -2,15 +2,15 @@
 source: src/tui/sidebar.rs
 expression: output
 ---
-┌ Sessions (5) ──────────────┐
-│ ○ starting [ready]         │
-│ ◐ running [running]        │
-│▸● needs-input [needs input]│
-│ ✓ stopped [stopped]        │
-│ ✗ errored [error]          │
+╭ Sessions (5) ───────── ✗ 2 ╮
+│ ○ starting           ready │
+│ ◐ running          running │
+│▌● needs-input  needs input │
+│ ■ stopped          stopped │
+│ ✗ errored            error │
 │                            │
 │                            │
 │                            │
 │                            │
 │                            │
-└────────────────────────────┘
+╰────────────────────────────╯
