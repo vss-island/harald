@@ -2,13 +2,13 @@
 source: src/tui/sidebar.rs
 expression: output
 ---
-┌ Sessions (2) ──────────────┐
-│▸◐ session-a [running]      │
-│ ◐ session-b [running]      │
+╭ Sessions (2) ──────────────╮
+│▌◐ session-a        running │
+│ ◐ session-b        running │
 │                            │
 │                            │
 │                            │
 │                            │
 │                            │
 │                            │
-└────────────────────────────┘
+╰────────────────────────────╯

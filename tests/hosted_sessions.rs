@@ -109,6 +109,14 @@ impl Herald {
         self.wait(name, |text| text.lines().any(|l| l.contains(&heading) && l.contains("+ ^T")));
     }
 
+    /// Wait until a session in the list has this status.
+    fn wait_for_status(&self, name: &str, status: &str) {
+        let (name, status) = (format!(" {name} "), format!(" {status} │"));
+        self.wait(&name, |text| {
+            text.lines().any(|l| l.contains(&name) && l.trim_end().ends_with(&status))
+        });
+    }
+
     /// Start a session in the current project.
     fn new_session(&mut self) {
         self.wait_for("SIDEBAR");
@@ -122,7 +130,7 @@ impl Herald {
         self.send("N");
         self.wait_for("New worktree");
         self.send("\t ");
-        self.wait_for("(•) New worktree");
+        self.wait_for("● New worktree");
         self.send("\r");
         self.wait_for("TERMINAL");
     }
@@ -314,7 +322,7 @@ fn diff_comments_reach_the_prompt() {
     assert!(!herald.text().contains("say goodbye"));
     herald.send("\x13");
     herald.wait_for("say goodbye^[[201~");
-    herald.wait(":changes", |text| !text.contains("insert comments"));
+    herald.wait("^Q quit", |text| !text.contains("insert comments"));
     herald.wait_for("Please address these review comments");
 }
 
@@ -437,18 +445,18 @@ fn sessions_are_named_after_their_first_message() {
     let mut herald = Herald::start(home.path());
     herald.new_session();
     herald.wait_for("hello");
-    herald.wait_for("new-session [ready]");
+    herald.wait_for_status("new-session", "ready");
     // A second one in the same folder, which must not be mistaken for it.
     herald.send("\x07");
     herald.new_session();
-    herald.wait_for("new-session-2 [ready]");
+    herald.wait_for_status("new-session-2", "ready");
     herald.send("please add a button\r");
-    herald.wait_for("add-button [running]");
-    herald.wait_for("new-session [ready]");
+    herald.wait_for_status("add-button", "running");
+    herald.wait_for_status("new-session", "ready");
     herald.send("something else\r");
-    herald.click("new-session [");
+    herald.click("○ new-session ");
     herald.send("fix the login bug\r");
-    herald.wait_for("fix-login-bug [running]");
+    herald.wait_for_status("fix-login-bug", "running");
     drop(herald);
 
     let herald = Herald::start(home.path());
@@ -470,23 +478,23 @@ fn sessions_can_be_started_and_opened_with_the_mouse() {
     herald.click("+ Other project…");
     herald.wait_for("NEW SESSION");
     herald.click("New worktree");
-    herald.wait_for("(•) New worktree");
+    herald.wait_for("● New worktree");
     herald.click("Taken from");
     herald.send("mine");
     herald.click("Start (");
-    herald.wait_for("▸○ mine");
+    herald.wait_for("▌○ mine");
     // The choice of a worktree is remembered.
     herald.wait_for("+ worktree ^T");
     assert_eq!(sh(home.path(), "git worktree list").lines().count(), 2);
 
-    herald.click("new-session [");
-    herald.wait_for("▸○ new-session");
+    herald.click("○ new-session ");
+    herald.wait_for("▌○ new-session");
     herald.wait_for("TERMINAL");
-    herald.click(":sidebar");
+    herald.click("^G sidebar");
     herald.wait_for("SIDEBAR");
-    herald.click(":changes");
+    herald.click("v changes");
     herald.wait_for("CHANGES");
-    herald.click("mine [");
+    herald.click("○ mine ");
     herald.wait_for("TERMINAL");
     herald.click("+ Other project…");
     herald.wait_for("NEW SESSION");
@@ -562,7 +570,7 @@ fn killing_a_session_with_a_worktree_asks_first() {
     herald.send("x");
     herald.wait_for("y: kill and delete worktree");
     herald.send("n");
-    herald.wait_for("^Q:quit");
+    herald.wait_for("^Q quit");
     herald.wait_for("Sessions (1)");
     assert_eq!(worktrees(), 2);
 

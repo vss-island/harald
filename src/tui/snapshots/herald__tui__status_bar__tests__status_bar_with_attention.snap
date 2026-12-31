@@ -2,4 +2,4 @@
 source: src/tui/status_bar.rs
 expression: output
 ---
- herald  TERMINAL  | 5 sessions | 2 need attention | ^Q:quit ^T:new ^W:kill ^G:s
+ herald  TERMINAL │ 2 need attention │ ^Q quit  ^T new  ^W kill  ^G sidebar

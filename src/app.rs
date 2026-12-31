@@ -7,6 +7,7 @@ use anyhow::Context;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
+use ratatui::text::{Line, Span};
 use ratatui::widgets::Widget;
 use tokio::sync::mpsc;
 
@@ -27,11 +28,12 @@ use crate::session::manager::SessionManager;
 use crate::session::model::{SessionId, SessionStatus};
 use crate::session::state_machine::{self, SessionEvent};
 use crate::tui::dialogs::{DialogField, DialogKeyLabels, DialogTarget, NewSessionDialog, TextInput};
-use crate::tui::layout;
+use crate::tui::layout::{self, Areas};
 use crate::tui::main_area::{HostedArea, MainArea};
 use crate::tui::publish::{Progress, PublishDialog};
 use crate::tui::sidebar::{ProjectGroup, Sidebar, SidebarTarget};
 use crate::tui::status_bar::StatusBar;
+use crate::tui::theme;
 
 /// How long the user stops typing before keys count as commands again.
 const TYPING_PAUSE: Duration = Duration::from_secs(1);
@@ -1014,8 +1016,7 @@ impl App {
                 self.note_seen();
                 let error = self.error.take().is_some() | self.confirming_kill.take().is_some();
                 self.last_keypress = Instant::now();
-                let status =
-                    layout::split_content_status(layout::split_main_sidebar(self.screen_area).0).1;
+                let status = layout::split(self.screen_area).status;
                 // An error or question covers the hints. Clicking it only dismisses it.
                 if !(error && status.contains(at)) {
                     self.click(at, mouse).await;
@@ -1035,8 +1036,7 @@ impl App {
         if self.focus == Focus::Dialog {
             return self.click_dialog(at);
         }
-        let (main, sidebar) = layout::split_main_sidebar(self.screen_area);
-        let (content, status) = layout::split_content_status(main);
+        let Areas { content, sidebar, status } = layout::split(self.screen_area);
         if let Some(dialog) = &mut self.publish {
             // Nothing else until it is closed.
             if let Some(code) = dialog.click(content, at) {
@@ -1071,7 +1071,7 @@ impl App {
             }
         } else if status.contains(at) {
             let action = self
-                .with_status_bar(|bar| bar.hint_at(at.x - status.x))
+                .with_status_bar(|bar| bar.hint_at(at.x - status.x, status.width))
                 .and_then(|index| self.hints().get(index).map(|(_, action)| *action));
             match action {
                 Some(HintAction::Sidebar(key)) => {
@@ -1546,48 +1546,52 @@ impl App {
 
     /// Render the full UI.
     pub fn render(&self, area: Rect, buf: &mut Buffer) {
-        let (main_area, sidebar_area) = layout::split_main_sidebar(area);
-        let (content_area, status_area) = layout::split_content_status(main_area);
+        let Areas { content, sidebar, status } = layout::split(area);
 
-        self.with_sidebar(|sidebar| Widget::render(sidebar, sidebar_area, buf));
+        self.with_sidebar(|widget| Widget::render(widget, sidebar, buf));
 
         // Render main area with raw captured content
+        let herald = || Line::from(theme::title("herald"));
         let title = if let Some(ref id) = self.active_session_id {
             self.session_manager
                 .get(id)
                 .map(|s| {
                     let age = format_elapsed(s.created_at.elapsed());
                     let dir = short_path(&s.working_dir);
-                    if s.prompt.is_empty() {
-                        format!("{} — {} — {}", s.nickname, dir, age)
-                    } else {
+                    let mut details = [String::new(), dir, age].join(theme::DOT);
+                    if !s.prompt.is_empty() {
                         let mut prompt: String = s.prompt.chars().take(40).collect();
                         if s.prompt.chars().nth(40).is_some() {
                             prompt.pop();
                             prompt.push('…');
                         }
-                        format!("{} — {} — {} — \"{}\"", s.nickname, dir, age, prompt)
+                        details.push_str(&format!("{}\"{prompt}\"", theme::DOT));
                     }
+                    let details = Span::styled(details, theme::dim());
+                    Line::from(vec![theme::title(s.nickname.clone()), details])
                 })
-                .unwrap_or_else(|| "herald".to_string())
+                .unwrap_or_else(herald)
         } else {
-            "herald".to_string()
+            herald()
         };
+        let focused = self.focus == Focus::MainArea;
         if let Some(view) = &self.diff {
-            view.render(content_area, buf);
+            view.render(content, buf);
             if let Some(dialog) = &self.publish {
-                Widget::render(dialog, content_area, buf);
+                Widget::render(dialog, content, buf);
             }
         } else if let Some(client) = self.active_hosted() {
             client.clear_dirty();
             let mut screen = client.screen();
-            HostedArea::new(&mut screen, &title).render(content_area, buf);
+            HostedArea::new(&mut screen, title, focused).render(content, buf);
         } else {
             // Spelled out, for those who don't know what ^ means.
             let new_key = config::format_key(&self.keybindings.sidebar.new_session[0]);
             let main = MainArea::new(self.captured_content.clone(), title, self.scroll_offset)
+                .focused(focused)
+                .covered(self.dialog.visible)
                 .new_session_key(new_key.replace('^', "Ctrl+"));
-            Widget::render(main, content_area, buf);
+            Widget::render(main, content, buf);
         }
 
         // Render dialog overlay if visible
@@ -1595,7 +1599,7 @@ impl App {
             Widget::render(&self.dialog, area, buf);
         }
 
-        self.with_status_bar(|bar| Widget::render(bar, status_area, buf));
+        self.with_status_bar(|bar| Widget::render(bar, status, buf));
     }
 
     /// The sidebar as it is now, for drawing it or for finding what was clicked.
@@ -1695,8 +1699,7 @@ impl App {
             .filter(|e| self.session_manager.get(&e.session_id).is_some())
             .count();
         let hints: Vec<String> = self.hints().into_iter().map(|(text, _)| text).collect();
-        let count = self.session_manager.session_count();
-        let bar = StatusBar::new(focus_label, count, attention_count, &hints);
+        let bar = StatusBar::new(focus_label, attention_count, &hints);
         let question = self
             .confirming_kill
             .as_ref()
@@ -1738,7 +1741,7 @@ fn paste_into_field(input: &mut TextInput, text: &str) {
 
 /// The part of the terminal that shows the active session, with its border.
 fn content_area(area: Rect) -> Rect {
-    layout::split_content_status(layout::split_main_sidebar(area).0).0
+    layout::split(area).content
 }
 
 fn format_elapsed(d: Duration) -> String {
@@ -2364,8 +2367,8 @@ mod tests {
             for c in "cmy note".chars() {
                 app.handle_key(KeyEvent::from(KeyCode::Char(c))).await;
             }
-            let column = (0..112)
-                .find(|&x| app.with_status_bar(|bar| bar.hint_at(x)) == Some(hint))
+            let column = (0..160)
+                .find(|&x| app.with_status_bar(|bar| bar.hint_at(x, 160)) == Some(hint))
                 .unwrap();
             app.handle_mouse(click(column, 23)).await;
             let comments = match &app.diff {
@@ -2598,7 +2601,7 @@ mod tests {
         app.handle_key(press(KeyCode::Char('s'))).await;
         assert_eq!(app.focus, Focus::MainArea);
         assert_eq!(app.waiting_comments().len(), 1);
-        assert!(render_app(&app).contains("^S:insert"));
+        assert!(render_app(&app).contains("^S insert"));
     }
 
     #[test]

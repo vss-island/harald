@@ -6,7 +6,7 @@ expression: "render_to_string(&d, 80, 24)"
 
 
 
-  ┌ New Session ─────────────────────────────────────────────────────────────┐
+  ╭ New Session ─────────────────────────────────────────────────────────────╮
   │ Project   nothing-like-it                                                │
   │             No matching folder                                           │
   │                                                                          │
@@ -15,9 +15,9 @@ expression: "render_to_string(&d, 80, 24)"
   │                                                                          │
   │                                                                          │
   │                                                                          │
-  │ Run in    (•) This folder   (worktrees need a git commit)                │
-  │ Agent     (•) Claude Code   ( ) Codex                                    │
+  │ Run in    ● This folder   (worktrees need a git commit)                  │
+  │ Agent     ● Claude Code   ○ Codex                                        │
   │ Name      mine                                                           │
   │                                                                          │
   │  Start (Enter)    Cancel (Esc)                                           │
-  └ Up/Down:choose  Tab:options ─────────────────────────────────────────────┘
+  ╰ ↑/↓ choose  Tab options ─────────────────────────────────────────────────╯

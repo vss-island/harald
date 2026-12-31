@@ -2,7 +2,7 @@
 source: src/tui/sidebar.rs
 expression: output
 ---
-┌ Sessions (0) ──────────────┐
+╭ Sessions (0) ──────────────╮
 │                            │
 │                            │
 │                            │
@@ -11,4 +11,4 @@ expression: output
 │                            │
 │                            │
 │                            │
-└────────────────────────────┘
+╰────────────────────────────╯

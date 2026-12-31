@@ -2,4 +2,4 @@
 source: src/tui/status_bar.rs
 expression: output
 ---
- herald  NEW SESSION  | 1 sessions | all clear | ^Q:quit ^T:new ^W:kill ^G:sideb
+ herald  NEW SESSION │ ✓ all clear │ ^Q quit  ^T new  ^W kill  ^G sidebar

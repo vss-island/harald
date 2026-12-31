@@ -1,22 +1,6 @@
 # Herald
 
-```
-        /\  ||  /\
-       /  \ || /  \
-      / /\ \||/ /\ \
-     |  \/  \/  \/  |
-      \   .-""-.   /
-       \ / (00) \ /
-        |  \__/  |
-       /|""||||""|\
-      / |  ||||  | \
-     /  | /    \ |  \
-    /  /| |    | |\  \
-   /__/ | |    | | \__\
-        |_|    |_|
-    ═══════════════════
-        H E R A L D
-```
+<p align="center"><img src="docs/logo.png" width="352" alt="A stone king with a big teal beard on his throne, above the name Herald"></p>
 
 A TUI session orchestrator for [Claude Code](https://docs.anthropic.com/en/docs/claude-code).
 

@@ -2,12 +2,12 @@
 source: src/diff/view.rs
 expression: "draw(&mut v, 60, 9)"
 ---
-┌ demo — uncommitted changes — 1 file +5 -0 ───────────────┐
-│a  changed +5 -0                                          │
-│            @@ -0,0 +1,5 @@                               │
-│         1 +a 1                                           │
-│         2 +a 2                                           │
-│         3 +a 3                                           │
-│         4 +a 4                                           │
-│         5 +a 5                                           │
-└─ Comment: use a loop                                    ─┘
+╭ demo · uncommitted changes · 1 file +5 -0 ───────────────╮
+│a  changed +5 -0 ─────────────────────────────────────────│
+│           │  @@ -0,0 +1,5 @@                             │
+│         1 │ +a 1                                         │
+│         2 │ +a 2                                         │
+│         3 │ +a 3                                         │
+│         4 │ +a 4                                         │
+│         5 │ +a 5                                         │
+╰─ Comment: use a loop                                    ─╯

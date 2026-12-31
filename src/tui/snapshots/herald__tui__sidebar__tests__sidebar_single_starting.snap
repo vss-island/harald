@@ -2,8 +2,8 @@
 source: src/tui/sidebar.rs
 expression: output
 ---
-┌ Sessions (1) ──────────────┐
-│▸○ my-session [ready]       │
+╭ Sessions (1) ──────────────╮
+│▌○ my-session         ready │
 │                            │
 │                            │
 │                            │
@@ -11,4 +11,4 @@ expression: output
 │                            │
 │                            │
 │                            │
-└────────────────────────────┘
+╰────────────────────────────╯

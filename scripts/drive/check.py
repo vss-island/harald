@@ -24,6 +24,12 @@ def new_session(d, message=None):
         d.wait(f"You said: {message}")
 
 
+def wait_status(d, name, status):
+    """Wait until a session in the list has this status."""
+    until(lambda: any(f" {name} " in line and line.rstrip().endswith(f" {status} │")
+                      for line in d.screen().splitlines()), f"{name} to be {status}", screen=d.screen)
+
+
 def say(d, message):
     d.type(message)
     d.wait(message)
@@ -50,7 +56,7 @@ def sidebar(d):
 def conversation(d):
     """A session starts, answers, and is named after its first message"""
     new_session(d, "please add a cart")
-    d.wait("add-cart [done]")
+    wait_status(d, "add-cart", "done")
 
 
 def permission(d):
@@ -63,7 +69,7 @@ def permission(d):
     d.picture("permission")
     approve(d, "Do you want to create cart.txt?")
     d.wait("Tool finished")
-    d.wait("[done]")
+    d.wait(" done │")
     file = Path(d.state()["folder"]) / "cart.txt"
     if file.read_text() != "two apples\n":
         raise Failure(f"cart.txt holds {file.read_text()!r}")
@@ -73,10 +79,10 @@ def background(d):
     """A session in the background asks for attention, and a click opens it"""
     new_session(d, "first job")
     say(d, "slow: 4")
-    d.wait("first-job [running]")
+    wait_status(d, "first-job", "running")
     sidebar(d)
     new_session(d, "second task")
-    d.wait("first-job [done]")
+    wait_status(d, "first-job", "done")
     d.wait("2 need attention")
     d.picture("two-sessions")
     d.click("first-job")
@@ -116,14 +122,14 @@ def crash(d):
     """Sessions work on while Herald is gone, and killing one removes it"""
     new_session(d, "remember")
     say(d, "slow: 1")
-    d.wait("[running]")
+    d.wait(" running │")
     d.crash()
     # Claude Code finishes, finds nobody to tell, and leaves a note.
     until(lambda: any('"Stop"' in note.read_text() for note in d.root.glob("**/*.buffer")),
           "Claude Code to finish without Herald")
     d.launch()
     d.wait("You said: slow: 1")
-    d.wait("[done]")
+    d.wait(" done │")
     d.key("Enter")
     d.wait("TERMINAL")
     say(d, "still there")
@@ -141,7 +147,7 @@ def tabs(d):
     # Herald ignores a repeat of the key for a second.
     time.sleep(1.2)
     d.key("C-t")
-    d.wait("2 sessions")
+    d.wait("Sessions (2)")
     d.wait(READY)
     say(d, "talk two")
     d.wait("You said: talk two")
@@ -152,7 +158,7 @@ def tabs(d):
     d.key("C-w")
     d.wait("y: kill")
     d.key("y")
-    d.wait("1 sessions")
+    d.wait("Sessions (1)")
 
 
 def changes(d):
@@ -190,7 +196,7 @@ def publish(d):
     d.key("N")
     d.wait("New worktree")
     d.key("Tab", "Space")
-    d.wait("(•) New worktree")
+    d.wait("● New worktree")
     d.key("Enter")
     d.wait("TERMINAL")
     # The worktree is a new folder, so Claude Code asks whether to trust it.
@@ -209,7 +215,7 @@ def publish(d):
     d.key("P")
     d.wait("Publish Changes")
     d.key("Down")
-    d.wait("▸ Commit and push")
+    d.wait("▌ Commit and push")
     d.key("Enter")
     d.wait("A cart.txt")
     d.picture("publish")

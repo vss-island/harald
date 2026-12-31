@@ -2,7 +2,7 @@
 source: src/tui/publish.rs
 expression: "draw(&dialog, 60, 16)"
 ---
-┌ Publish Changes ─────────────────────────────────────────┐
+╭ Publish Changes ─────────────────────────────────────────╮
 │ Goes to herald/x on github.com/a/b (public)              │
 │ The title is visible to everyone who can see that.       │
 │ Title: Fix it                                            │
@@ -17,4 +17,4 @@ expression: "draw(&dialog, 60, 16)"
 │   A file5                                                │
 │   A file6                                                │
 │   …and 13 more                                           │
-└ Enter:go ahead  Esc:cancel ──────────────────────────────┘
+╰ Enter go ahead  Esc cancel ──────────────────────────────╯
