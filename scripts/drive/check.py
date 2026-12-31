@@ -59,6 +59,18 @@ def conversation(d):
     wait_status(d, "add-cart", "done")
 
 
+def march(d):
+    """Harald marches on the empty screen, and stops when a session opens"""
+    d.wait("Press Ctrl+T to create a new session")
+    standing = d.screen()
+    until(lambda: d.screen() != standing, "Harald to set off", screen=d.screen)
+    time.sleep(1.5)
+    d.picture("march")
+    marching = d.screen()
+    until(lambda: d.screen() != marching, "Harald to walk on", screen=d.screen)
+    new_session(d)
+
+
 def permission(d):
     """A permission prompt shows as needing input, and can be approved"""
     # The status is cut off after a longer name.
@@ -225,7 +237,7 @@ def publish(d):
           "the commit to reach the remote", screen=d.screen)
 
 
-SCENARIOS = [conversation, permission, background, attention, crash, tabs, changes, publish]
+SCENARIOS = [march, conversation, permission, background, attention, crash, tabs, changes, publish]
 
 
 def git(d, *args):

@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use crate::host::screen::Screen;
 use ansi_to_tui::IntoText;
 use ratatui::buffer::Buffer;
@@ -14,6 +16,7 @@ pub struct MainArea {
     scroll_offset: u16,
     focused: bool,
     covered: bool,
+    shown_for: Duration,
     new_session_key: String,
 }
 
@@ -23,7 +26,7 @@ impl MainArea {
         title: impl Into<Line<'static>>,
         scroll_offset: u16,
     ) -> Self {
-        Self { captured_content, title: title.into(), scroll_offset, focused: false, covered: false, new_session_key: "Ctrl+T".to_string() }
+        Self { captured_content, title: title.into(), scroll_offset, focused: false, covered: false, shown_for: Duration::ZERO, new_session_key: "Ctrl+T".to_string() }
     }
 
     pub fn focused(mut self, focused: bool) -> Self {
@@ -37,11 +40,25 @@ impl MainArea {
         self
     }
 
+    /// How long the logo has been on screen, because it moves.
+    pub fn shown_for(mut self, shown_for: Duration) -> Self {
+        self.shown_for = shown_for;
+        self
+    }
+
     /// The key to suggest while there is nothing to show.
     pub fn new_session_key(mut self, key: String) -> Self {
         self.new_session_key = key;
         self
     }
+}
+
+/// Rows for the message below the logo and the empty one above it.
+const BELOW_LOGO: u16 = 2;
+
+/// When to draw the empty main area again because its logo moves.
+pub fn next_logo_change(area: Rect, shown_for: Duration) -> Option<Duration> {
+    logo::next_change(inner_area(area), BELOW_LOGO, shown_for)
 }
 
 fn pane_block(mut title: Line<'static>, scroll_offset: usize, focused: bool) -> Block<'static> {
@@ -92,7 +109,7 @@ impl Widget for MainArea {
 
             let msg = format!("Press {} to create a new session", self.new_session_key);
             // The message goes below the logo, after an empty row.
-            let y = match logo::render(inner, 2, buf) {
+            let y = match logo::render(inner, BELOW_LOGO, self.shown_for, buf) {
                 Some(y) => y + 1,
                 None => inner.y + inner.height / 2,
             };
