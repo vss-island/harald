@@ -223,7 +223,7 @@ def check(args):
         try:
             d.start(None, args.backend, args.size, args.binary)
             scenario(d)
-        except (Failure, OSError) as error:
+        except (Failure, OSError, subprocess.SubprocessError) as error:
             problem = f"{error}\n{d.log()}"
             try:
                 picture(f"failed-{name}")

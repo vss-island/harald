@@ -1453,7 +1453,7 @@ impl App {
             return;
         }
         if let Some(id) = self.attention_queue.next_to_show().map(|e| e.session_id.clone()) {
-            self.attention_queue.mark_seen(&id);
+            self.attention_queue.mark_switched(&id);
             self.active_session_id = Some(id);
             self.select_active_session();
             self.use_selected_project();
