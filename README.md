@@ -8,11 +8,13 @@ Herald lets you run multiple Claude Code sessions from a single terminal. It mon
 
 ## Features
 
-- **Session management** — Launch and kill Claude Code sessions from a unified dashboard
-- **Live sidebar** — See all sessions at a glance with color-coded status indicators (running, permission needed, error, done)
+- **Session management** — Launch and kill Claude Code sessions from a unified dashboard, with the keys you know from browser tabs
+- **Live sidebar** — See all sessions at a glance, grouped by project, with a symbol and color for each status (`◐` running, `●` needs input, `✗` error, `✓` done)
 - **Priority-based attention queue** — Errors surface first, then permission prompts, then completions
-- **Auto-switch** — When you're idle, Herald automatically brings the most critical session to the foreground
+- **Auto-switch** — When you're idle in the sidebar, Herald automatically brings the most critical session to the foreground, once per alert
 - **Embedded terminal** — Interact directly with the active session; keystrokes are forwarded to Claude Code
+- **Changes view** — Review what a session has changed, comment on lines for Claude to act on, then commit, push and open a pull request
+- **Worktrees** — Give a session its own git worktree and branch, so that sessions don't edit the same files
 - **Session persistence** — Sessions run outside Herald, so they survive Herald restarts or crashes
 - **Event buffering** — If Herald goes down, hook events buffer to disk and are drained on restart
 
@@ -21,34 +23,38 @@ Herald lets you run multiple Claude Code sessions from a single terminal. It mon
 - **tmux** 3.0+ — `brew install tmux` (macOS) or `apt install tmux` (Linux). Not needed with the [native backend](docs/native.md)
 - **Claude Code** CLI — `claude` must be available in your PATH
 - **Python 3** — passes events from Claude Code to Herald
-- **Rust** 1.92+ — only needed to build from source
+- **Rust** 1.92+ — builds Herald when you install it
 
 ## Quick Start
 
 ```bash
-# Build
-cargo build --release
+cargo install --git https://github.com/vss-island/harald
 
-# Run
-./target/release/herald
+cd ~/code/my-project
+herald
 ```
+
+Run the same install command again to update.
 
 Once Herald is running:
 
 1. Press **Ctrl+t**, as for a new browser tab. Claude Code starts right away in the current project, the one marked `+ ^T` in the sidebar (`^` means Ctrl).
 2. Type your first message. The session is named after it.
-3. To start somewhere else, press **Ctrl+n**: search your recent projects or type a path, and press **Enter**. You can also run the session in a new git worktree there.
-4. When a session needs attention, it appears in the main area. Type your response directly.
-5. Press **Ctrl+g** to return to the sidebar and check on other sessions, **Ctrl+t** to start another one, or **Option+Shift+]** (Alt+Shift+] on Linux) to move to the next one.
+3. To start somewhere else, press **Ctrl+n** in the sidebar: search your recent projects or type a path, and press **Enter**. You can also run the session in a new git worktree there.
+4. When a session needs attention and you are in the sidebar, it appears in the main area. Type your response directly.
+5. Press **Ctrl+g** to return to the sidebar and check on other sessions, **Ctrl+t** to start another one, or **Option+Shift+]** (Alt+Shift+] on Linux) to move to the next one. On a Mac, [set up the Option key](docs/keys.md#set-up-the-option-key-on-a-mac) first.
 
 ## Documentation
 
 The documentation is at <https://vss-island.github.io/harald/>, and in [`docs`](docs/index.md):
 
+- [Get started](docs/start.md)
+- [Sessions, statuses and worktrees](docs/sessions.md)
 - [Keys and mouse](docs/keys.md)
 - [Review, commit and push changes](docs/changes.md)
 - [Run without tmux](docs/native.md)
 - [Settings](docs/settings.md)
+- [Files and troubleshooting](docs/troubleshooting.md)
 - [How it works](docs/how-it-works.md)
 
 [Kozuki](https://github.com/vss-island/kozuki) makes the website: `kozuki build` writes it to `target/docs`, and `kozuki check` only looks for broken links.
@@ -56,8 +62,8 @@ The documentation is at <https://vss-island.github.io/harald/>, and in [`docs`](
 ## Building from Source
 
 ```bash
-git clone <repo-url>
-cd herald
+git clone https://github.com/vss-island/harald
+cd harald
 cargo build --release
 ```
 
@@ -77,11 +83,14 @@ herald/
 │   ├── tui/                 # UI components (layout, sidebar, main area, dialogs)
 │   ├── session/             # Session model, lifecycle manager, terminal buffer
 │   ├── events/              # Hook event types, attention queue, socket listener
+│   ├── diff/                # Changes view: git, comments, commit and pull request
+│   ├── input/               # Key encoding for sessions
 │   ├── host/                # Native backend: background process, protocol, terminal screen
 │   └── tmux/                # tmux CLI wrappers
 ├── scripts/
 │   ├── herald-hook.py       # Hook script (Python, primary)
-│   └── herald-hook.sh       # Hook script (Bash, fallback)
+│   ├── herald-hook.sh       # Hook script (Bash, fallback)
+│   └── drive/               # Runs the real app from a script, for testing
 └── docs/                    # Documentation; SUMMARY.md is the menu of the website
     ├── problem-statement.md  # Why Herald exists
     ├── spec.md               # Full technical specification

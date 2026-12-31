@@ -33,3 +33,7 @@ In tmux, Harald doesn't pass on `Home`, `End`, `Delete` or the function keys, an
 ## A session doesn't fill the window
 
 Harald doesn't fit sessions in tmux to the size of your window. Sessions [without tmux](native.md) fill it.
+
+## The keys for the next and previous session do nothing
+
+On a Mac, [set up the Option key](keys.md#set-up-the-option-key-on-a-mac) first.

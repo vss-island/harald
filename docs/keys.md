@@ -6,7 +6,7 @@ The focus is on the sidebar when Harald starts. Many keys are the same as in a w
 
 | Key | Action |
 |-----|--------|
-| `Ctrl+t` / `n` | New session in the current project |
+| `Ctrl+t` / `n` / `Ctrl+\` | New session in the current project |
 | `Ctrl+n` / `N` | New session in another project, in a new worktree, or with a name of your choice |
 | `j` / `↓` | Select next session |
 | `k` / `↑` | Select previous session |
@@ -44,8 +44,16 @@ Click a session to open it, a project's name to start one there, `+ Other projec
 | `Alt+Shift+[` / `Ctrl+PageUp` | Previous session. Also works in the sidebar |
 | `Alt+1` to `Alt+9` | Open a session by its place in the list. `Alt+9` is the last one |
 | `PageUp` / `PageDown` | Scroll |
-| Any other key | Forwarded to the active Claude Code session |
+| `Ctrl+s` | Put your [comments](changes.md#comment-on-a-line) in the prompt, when there are any |
+| Any other key | Forwarded to the active Claude Code session. That includes `Ctrl+w`, which deletes a word there, so kill a session from the sidebar |
 
 Claude Code uses `Ctrl+t` too, to show or hide its task list. To give the key back to it, set `new_session = "ctrl+\\"` under `[keys.main_area]` in the [settings](settings.md#keys).
 
-On a Mac, Alt is the Option key, and your terminal has to pass it on as Alt or Meta. In Ghostty that is `macos-option-as-alt = true`. Without it, press `Ctrl+g` and then a number. The Terminal app also doesn't pass on `Ctrl+PageDown` and `Ctrl+PageUp`.
+### Set up the Option key on a Mac
+
+On a Mac, Alt is the Option key. Until your terminal passes it on as Alt or Meta, it types characters such as `’` and `¡` instead.
+
+- **Terminal and iTerm2:** [set Option to act as Meta](https://code.claude.com/docs/en/terminal-config#enable-option-key-shortcuts-on-macos).
+- **Ghostty:** add `macos-option-as-alt = true` to its config, unless your keyboard layout is U.S., where that is the default.
+
+Without that, press `Ctrl+g` and then a number. The Terminal app also doesn't pass on `Ctrl+PageDown` and `Ctrl+PageUp`.
