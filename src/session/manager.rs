@@ -246,14 +246,13 @@ impl SessionManager {
     }
 
     /// Set a session aside, or bring it back.
-    pub fn set_aside(&mut self, id: &SessionId, aside: bool) {
+    ///
+    /// `keep` is whether it stays aside when Harald restarts.
+    pub fn set_aside(&mut self, id: &SessionId, aside: bool, keep: bool) {
         let Some(session) = self.sessions.get_mut(id) else { return };
         session.set_aside = aside.then(HostSpec::now_epoch);
-        // What a session waits for is not known after a restart, so one that
-        // waits for an answer must be in the list then.
-        let when = session.set_aside.filter(|_| !session.status.waits_for_answer());
+        let when = session.set_aside.filter(|_| keep);
 
-        // So that it is still where it was after Harald restarts.
         let saved = spec::state_dir().and_then(|dir| {
             let path = HostPaths::new(&dir, id.as_str()).spec;
             HostSpec::update(&path, |spec| spec.set_aside = when)

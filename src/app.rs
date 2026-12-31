@@ -585,7 +585,12 @@ impl App {
             self.bring_back(&id);
             return;
         }
-        self.session_manager.set_aside(&id, true);
+        // What a session waits for is not known after a restart, so one that
+        // waits for an answer must be in the list then. The status does not
+        // tell once the user has dismissed the prompt.
+        let waits = self.attention_queue.get(&id).is_some_and(|entry| entry.waits_for_answer())
+            || self.session_manager.get(&id).is_some_and(|s| s.status.waits_for_answer());
+        self.session_manager.set_aside(&id, true, !waits);
         // The user has seen what it had to say. A prompt still counts, because
         // the session can't go on without an answer.
         self.attention_queue.dismiss_completion(&id);
@@ -605,7 +610,7 @@ impl App {
     }
 
     fn bring_back(&mut self, id: &SessionId) {
-        self.keep_selection(|app| app.session_manager.set_aside(id, false));
+        self.keep_selection(|app| app.session_manager.set_aside(id, false, true));
     }
 
     fn toggle_show_set_aside(&mut self) {
