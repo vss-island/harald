@@ -17,7 +17,7 @@ The queue decides what to show you. There are four kinds of events:
 | LOW | Session completions | Come last |
 | INFO | Status updates | Only change the status in the sidebar |
 
-Herald only changes the session on screen when you are idle, as described in [Which session comes up](sessions.md#which-session-comes-up). A session has one entry at most. Errors that follow each other within 2 seconds count as one, and a session can't come back with the same priority within 5 seconds.
+Herald only changes the session on screen when you are idle, as described in [Which session comes up](sessions.md#which-session-comes-up). A session has one entry at most. Errors that follow each other within 2 seconds count as one, and Herald waits 5 seconds before it switches to the same session again for something of the same priority; until then the session is only marked in the list. It never switches twice for the same thing.
 
 ## When Herald stops
 

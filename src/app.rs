@@ -466,6 +466,7 @@ impl App {
         if self.is_typing_ahead() {
             return;
         }
+        self.note_seen();
         self.error = None;
         self.last_keypress = Instant::now();
         if let Some(id) = self.confirming_kill.take() {
@@ -976,6 +977,7 @@ impl App {
         let at = Position::new(mouse.column, mouse.row);
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
+                self.note_seen();
                 let error = self.error.take().is_some() | self.confirming_kill.take().is_some();
                 self.last_keypress = Instant::now();
                 let status =
@@ -1450,13 +1452,22 @@ impl App {
         if !self.is_idle() {
             return;
         }
-        if let Some(entry) = self.attention_queue.peek() {
-            self.active_session_id = Some(entry.session_id.clone());
-            if let Some(idx) = self.session_ids().iter().position(|id| id == &entry.session_id) {
-                self.sidebar_index = idx;
-                self.use_selected_project();
-            }
+        if let Some(id) = self.attention_queue.next_to_show().map(|e| e.session_id.clone()) {
+            self.attention_queue.mark_seen(&id);
+            self.active_session_id = Some(id);
+            self.select_active_session();
+            self.use_selected_project();
             self.focus = Focus::MainArea;
+        }
+    }
+
+    /// Remember that the user has seen what the session on screen waits for, so
+    /// that they are not taken back to it after leaving it.
+    fn note_seen(&mut self) {
+        if self.focus == Focus::MainArea {
+            if let Some(id) = &self.active_session_id {
+                self.attention_queue.mark_seen(id);
+            }
         }
     }
 
@@ -2060,6 +2071,34 @@ mod tests {
 
         assert_eq!(app.active_session_id, Some(sid("s1")));
         assert_eq!(app.focus, Focus::MainArea);
+    }
+
+    #[tokio::test]
+    async fn the_user_is_taken_to_a_waiting_session_only_once() {
+        let mut app = make_app();
+        add_fake_session(&mut app, "s1");
+        add_fake_session(&mut app, "s2");
+        let leave = KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL);
+        let long_ago = || Instant::now() - Duration::from_secs(10);
+
+        // Seen because Herald switched to it.
+        app.last_keypress = long_ago();
+        app.handle_hook_event(make_hook("s1", HookEventName::PermissionRequest));
+        assert_eq!(app.focus, Focus::MainArea);
+        // Seen because it came while the user was there.
+        app.active_session_id = Some(sid("s2"));
+        app.handle_hook_event(make_hook("s2", HookEventName::PermissionRequest));
+        app.handle_key(leave).await;
+        assert_eq!(app.focus, Focus::Sidebar);
+        app.last_keypress = long_ago();
+        app.drain_all_buffers().await;
+        assert_eq!(app.focus, Focus::Sidebar);
+        assert_eq!(app.attention_queue.len(), 2);
+
+        // Something new counts again.
+        app.handle_hook_event(make_hook("s1", HookEventName::PostToolUseFailure));
+        assert_eq!(app.focus, Focus::MainArea);
+        assert_eq!(app.active_session_id, Some(sid("s1")));
     }
 
     #[test]
