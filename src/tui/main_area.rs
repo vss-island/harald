@@ -28,6 +28,7 @@ pub struct MainArea {
     captured_content: Option<String>,
     title: String,
     scroll_offset: u16,
+    new_session_key: String,
 }
 
 impl MainArea {
@@ -36,7 +37,14 @@ impl MainArea {
             captured_content,
             title,
             scroll_offset,
+            new_session_key: "Ctrl+T".to_string(),
         }
+    }
+
+    /// The key to suggest while there is nothing to show.
+    pub fn new_session_key(mut self, key: String) -> Self {
+        self.new_session_key = key;
+        self
     }
 }
 
@@ -82,7 +90,7 @@ impl Widget for MainArea {
             let inner = block.inner(area);
             Widget::render(block, area, buf);
 
-            let msg = "Press 'n' to create a new session";
+            let msg = format!("Press {} to create a new session", self.new_session_key);
             let logo_lines: Vec<&str> = HERALD_LOGO
                 .lines()
                 .filter(|l| !l.is_empty())

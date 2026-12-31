@@ -130,7 +130,29 @@ def crash(d):
     d.wait("You said: still there")
     sidebar(d)
     d.key("x")
+    d.wait("y: kill")
+    d.key("y")
     d.wait("Sessions (0)")
+
+
+def tabs(d):
+    """Sessions open, switch and close with browser keys"""
+    new_session(d, "talk one")
+    # Herald ignores a repeat of the key for a second.
+    time.sleep(1.2)
+    d.key("C-t")
+    d.wait("2 sessions")
+    d.wait(READY)
+    say(d, "talk two")
+    d.wait("You said: talk two")
+    for key, shown in (("M-}", "one"), ("M-{", "two"), ("M-1", "one"), ("M-9", "two")):
+        d.key(key)
+        d.wait(f"You said: talk {shown}")
+    sidebar(d)
+    d.key("C-w")
+    d.wait("y: kill")
+    d.key("y")
+    d.wait("1 sessions")
 
 
 def changes(d):
@@ -197,7 +219,7 @@ def publish(d):
           "the commit to reach the remote", screen=d.screen)
 
 
-SCENARIOS = [conversation, permission, background, attention, crash, changes, publish]
+SCENARIOS = [conversation, permission, background, attention, crash, tabs, changes, publish]
 
 
 def git(d, *args):

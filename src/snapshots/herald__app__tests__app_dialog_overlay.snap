@@ -5,7 +5,7 @@ expression: output
 ┌ herald ──────────────────────────────────────────────┐┌ Sessions (1) ────────┐
 │                                                      ││ tmp                + │
 │                                                      ││  ○ test [ready]      │
-│                                                      ││ herald           + n │
+│                                                      ││ herald          + ^T │
 │                                                      ││                      │
 │ ┌ New Session ─────────────────────────────────────────────────────────────┐ │
 │ │ Project     Type to search, or a path like ~/code                        │ │
@@ -24,5 +24,5 @@ expression: output
 │                                                      ││                      │
 │                                                      ││                      │
 │                                                      ││                      │
-└──────────────────────────────────────────────────────┘│ + Other project…   N │
- herald  NEW SESSION  | 1 sessions | all clear | q:quit └──────────────────────┘
+└──────────────────────────────────────────────────────┘│ + Other project…  ^N │
+ herald  NEW SESSION  | 1 sessions | all clear | ^Q:quit└──────────────────────┘

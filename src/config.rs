@@ -85,6 +85,8 @@ pub struct SidebarSection {
 pub struct MainAreaSection {
     pub return_to_sidebar: Option<OneOrMany>,
     pub new_session: Option<OneOrMany>,
+    pub next_session: Option<OneOrMany>,
+    pub previous_session: Option<OneOrMany>,
     pub insert_comments: Option<OneOrMany>,
     pub scroll_up: Option<OneOrMany>,
     pub scroll_down: Option<OneOrMany>,
@@ -162,6 +164,9 @@ pub struct SidebarKeys {
 pub struct MainAreaKeys {
     pub return_to_sidebar: Vec<KeyEvent>,
     pub new_session: Vec<KeyEvent>,
+    /// These two also work in the sidebar.
+    pub next_session: Vec<KeyEvent>,
+    pub previous_session: Vec<KeyEvent>,
     /// Only taken from the session while there are comments for it.
     pub insert_comments: Vec<KeyEvent>,
     pub scroll_up: Vec<KeyEvent>,
@@ -193,14 +198,21 @@ pub struct DiffKeys {
     pub publish: Vec<KeyEvent>,
 }
 
-// ── Defaults (match current hardcoded behavior) ─────────────────────
+// ── Defaults ────────────────────────────────────────────────────────
+//
+// Where a web browser has a key for the same thing, that key comes first, since
+// the first one is shown. Terminals keep Cmd for themselves, so it is Ctrl here.
+
+fn ctrl(c: char) -> KeyEvent {
+    KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+}
 
 impl Default for SidebarKeys {
     fn default() -> Self {
         Self {
-            quit: vec![KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE)],
-            new_session: vec![KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE)],
-            new_session_in: vec![KeyEvent::from(KeyCode::Char('N'))],
+            quit: vec![ctrl('q'), KeyEvent::from(KeyCode::Char('q'))],
+            new_session: vec![ctrl('t'), KeyEvent::from(KeyCode::Char('n')), ctrl('\\')],
+            new_session_in: vec![ctrl('n'), KeyEvent::from(KeyCode::Char('N'))],
             move_down: vec![
                 KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
                 KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
@@ -213,6 +225,7 @@ impl Default for SidebarKeys {
             switch_to_main: vec![KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)],
             dismiss: vec![KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE)],
             kill_session: vec![
+                ctrl('w'),
                 KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
                 KeyEvent::new(KeyCode::Delete, KeyModifiers::NONE),
             ],
@@ -229,8 +242,20 @@ impl Default for MainAreaKeys {
                 KeyCode::Char('g'),
                 KeyModifiers::CONTROL,
             )],
-            // Claude Code leaves this one unused.
-            new_session: vec![KeyEvent::new(KeyCode::Char('\\'), KeyModifiers::CONTROL)],
+            // Claude Code uses Ctrl+T too, to show or hide its task list, and
+            // leaves Ctrl+\ unused. Ctrl+W is not here for closing a session,
+            // because it deletes a word in the prompt.
+            new_session: vec![ctrl('t'), ctrl('\\')],
+            // Browsers on a Mac use Cmd+Shift+] and [, which with Option in
+            // place of Cmd type these characters. Ctrl+Tab never gets here.
+            next_session: vec![
+                KeyEvent::new(KeyCode::Char('}'), KeyModifiers::ALT),
+                KeyEvent::new(KeyCode::PageDown, KeyModifiers::CONTROL),
+            ],
+            previous_session: vec![
+                KeyEvent::new(KeyCode::Char('{'), KeyModifiers::ALT),
+                KeyEvent::new(KeyCode::PageUp, KeyModifiers::CONTROL),
+            ],
             insert_comments: vec![KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL)],
             scroll_up: vec![
                 KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE),
@@ -268,7 +293,7 @@ impl Default for DiffKeys {
             first_line: keys(&[KeyCode::Char('g'), KeyCode::Home]),
             last_line: keys(&[KeyCode::Char('G'), KeyCode::End]),
             switch_scope: keys(&[KeyCode::Tab]),
-            refresh: keys(&[KeyCode::Char('r')]),
+            refresh: vec![ctrl('r'), KeyEvent::from(KeyCode::Char('r'))],
             comment: keys(&[KeyCode::Char('c')]),
             send_comments: keys(&[KeyCode::Char('s')]),
             publish: keys(&[KeyCode::Char('P')]),
@@ -322,15 +347,16 @@ pub fn parse_key(s: &str) -> Result<KeyEvent, String> {
 
 /// Format a KeyEvent for display (e.g., in status bar hints).
 pub fn format_key(key: &KeyEvent) -> String {
-    let mut parts = Vec::new();
-    if key.modifiers.contains(KeyModifiers::CONTROL) {
-        parts.push("C");
-    }
+    let mut text = String::new();
     if key.modifiers.contains(KeyModifiers::ALT) {
-        parts.push("A");
+        text.push_str("Alt+");
     }
     if key.modifiers.contains(KeyModifiers::SHIFT) {
-        parts.push("S");
+        text.push_str("Shift+");
+    }
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    if ctrl {
+        text.push('^');
     }
 
     let key_name = match key.code {
@@ -348,19 +374,24 @@ pub fn format_key(key: &KeyEvent) -> String {
         KeyCode::PageUp => "PgUp".to_string(),
         KeyCode::PageDown => "PgDn".to_string(),
         KeyCode::Char(' ') => "Space".to_string(),
+        KeyCode::Char(c) if ctrl => c.to_ascii_uppercase().to_string(),
         KeyCode::Char(c) => c.to_string(),
         _ => "?".to_string(),
     };
 
-    parts.push(&key_name);
-    parts.join("-")
+    text + &key_name
 }
 
 /// Check if a key event matches any of the configured bindings.
+///
+/// Terminals differ in when they report Shift, so an extra Shift is ignored.
+/// Ctrl and Alt make it another key: Ctrl+N is not `n`.
 pub fn key_matches(key: &KeyEvent, bindings: &[KeyEvent]) -> bool {
-    bindings
-        .iter()
-        .any(|b| key_code(b) == key_code(key) && key.modifiers.contains(b.modifiers))
+    bindings.iter().any(|b| {
+        key_code(b) == key_code(key)
+            && (key.modifiers == b.modifiers
+                || key.modifiers == b.modifiers | KeyModifiers::SHIFT)
+    })
 }
 
 /// Terminals send the same byte for Ctrl+\ and Ctrl+4, and so on up to 7, and
@@ -464,6 +495,11 @@ fn resolve_keybindings(keys: KeysSection) -> KeyBindings {
                 defaults.main_area.return_to_sidebar,
             ),
             new_session: resolve(ma.new_session, defaults.main_area.new_session),
+            next_session: resolve(ma.next_session, defaults.main_area.next_session),
+            previous_session: resolve(
+                ma.previous_session,
+                defaults.main_area.previous_session,
+            ),
             insert_comments: resolve(
                 ma.insert_comments,
                 defaults.main_area.insert_comments,
@@ -586,7 +622,8 @@ mod tests {
     #[test]
     fn format_ctrl_key() {
         let key = KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL);
-        assert_eq!(format_key(&key), "C-g");
+        assert_eq!(format_key(&key), "^G");
+        assert_eq!(format_key(&parse_key("alt+}").unwrap()), "Alt+}");
     }
 
     #[test]
@@ -613,6 +650,15 @@ mod tests {
         );
         let bindings = vec![KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL)];
         assert!(key_matches(&key, &bindings));
+    }
+
+    #[test]
+    fn ctrl_and_alt_make_it_another_key() {
+        let keys = SidebarKeys::default();
+        assert!(!key_matches(&ctrl('n'), &keys.new_session));
+        assert!(key_matches(&ctrl('n'), &keys.new_session_in));
+        let page_down = KeyEvent::new(KeyCode::PageDown, KeyModifiers::CONTROL);
+        assert!(!key_matches(&page_down, &MainAreaKeys::default().scroll_down));
     }
 
     #[test]
@@ -644,8 +690,7 @@ mod tests {
     #[test]
     fn load_missing_file_returns_defaults() {
         let kb = load(Path::new("/nonexistent/herald.toml"));
-        assert_eq!(kb.sidebar.quit.len(), 1);
-        assert_eq!(kb.sidebar.quit[0].code, KeyCode::Char('q'));
+        assert_eq!(kb.sidebar.quit, SidebarKeys::default().quit);
     }
 
     #[test]
@@ -677,7 +722,7 @@ mod tests {
             .modifiers
             .contains(KeyModifiers::CONTROL));
         // Other defaults preserved
-        assert_eq!(kb.sidebar.new_session[0].code, KeyCode::Char('n'));
+        assert_eq!(kb.sidebar.new_session, SidebarKeys::default().new_session);
     }
 
     #[test]
