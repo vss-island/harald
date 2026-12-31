@@ -197,6 +197,36 @@ def tabs(d):
     d.wait("Sessions (1)")
 
 
+def aside(d):
+    """A session set aside leaves the list, and a new message brings it back"""
+    new_session(d, "old work")
+    wait_status(d, "old-work", "done")
+    sidebar(d)
+    new_session(d, "new work")
+    wait_status(d, "new-work", "done")
+    sidebar(d)
+    d.key("1")
+    d.wait("You said: old work")
+    sidebar(d)
+    d.key("s")
+    d.wait("Sessions (1)")
+    d.wait("Set aside (1)")
+    d.wait("You said: new work")
+    d.key("S")
+    d.wait("old-work")
+    d.picture("aside")
+    d.restart()
+    d.wait("Set aside (1)")
+    d.wait("Sessions (1)")
+    d.click("Set aside")
+    d.click("old-work")
+    d.wait("You said: old work")
+    say(d, "one more thing")
+    d.wait("Sessions (2)")
+    d.wait("Set aside", gone=True)
+    wait_status(d, "old-work", "done")
+
+
 def changes(d):
     """The changes view shows new work, and comments on it reach Claude"""
     folder = Path(d.state()["folder"])
@@ -261,8 +291,8 @@ def publish(d):
           "the commit to reach the remote", screen=d.screen)
 
 
-SCENARIOS = [march, conversation, permission, background, attention, crash, leftovers, tabs, changes,
-             publish]
+SCENARIOS = [march, conversation, permission, background, attention, crash, leftovers, tabs, aside,
+             changes, publish]
 
 
 def git(d, *args):

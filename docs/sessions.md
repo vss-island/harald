@@ -31,6 +31,14 @@ Press `d` in the sidebar to dismiss an error or a finished turn. The session doe
 
 A permission prompt can't be dismissed this way. With `d` its label changes to `running`, but the prompt still counts as needing attention until you answer it.
 
+## Set a session aside
+
+When you are done with a session but may need it again, select it in the sidebar and press `s`. It moves below the others, under **Set aside**, and Harald shows the next one. The session doesn't end, and its worktree stays.
+
+Press `S` or click **Set aside** to see these sessions, the latest first, each with its folder. There you can open one as usual, or press `s` to bring it back.
+
+A session comes back by itself when you send it a message, and when it asks for input, has an error or finishes a turn. You can therefore also set aside one that is still working. If it was already waiting for your answer, it still counts as needing attention.
+
 ## Choose where a session runs
 
 `Ctrl+t` starts a session right away in the current project. `Ctrl+n` in the sidebar opens a form first:

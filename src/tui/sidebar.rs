@@ -6,6 +6,7 @@ use ratatui::widgets::Widget;
 use unicode_width::UnicodeWidthStr;
 
 use super::theme::{self, ACCENT, DIM};
+use crate::projects;
 use crate::session::model::{AttentionReason, Session, SessionStatus};
 
 /// Sidebar widget showing all sessions with status.
@@ -15,7 +16,18 @@ pub struct Sidebar<'a> {
     selected_index: usize,
     has_focus: bool,
     groups: &'a [ProjectGroup],
+    aside: Aside<'a>,
     button: Option<(&'a str, &'a str)>,
+}
+
+/// The sessions that are set aside, listed below the others.
+#[derive(Default)]
+pub struct Aside<'a> {
+    pub sessions: &'a [&'a Session],
+    /// Whether to list them, and not only their heading.
+    pub shown: bool,
+    /// Drawn at the end of the heading.
+    pub action: String,
 }
 
 /// The heading of a project, with its sessions below it.
@@ -32,14 +44,18 @@ pub struct ProjectGroup {
 /// Something in the sidebar that can be clicked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SidebarTarget {
+    /// Those set aside are counted after the others.
     Session(usize),
     Group(usize),
+    /// The heading of the sessions that are set aside.
+    Aside,
     Button,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Row {
     Group(usize),
+    Aside,
     Session(usize),
 }
 
@@ -56,6 +72,7 @@ impl<'a> Sidebar<'a> {
             selected_index,
             has_focus,
             groups: &[],
+            aside: Aside::default(),
             button: None,
         }
     }
@@ -64,6 +81,18 @@ impl<'a> Sidebar<'a> {
     pub fn groups(mut self, groups: &'a [ProjectGroup]) -> Self {
         self.groups = groups;
         self
+    }
+
+    pub fn aside(mut self, aside: Aside<'a>) -> Self {
+        self.aside = aside;
+        self
+    }
+
+    fn session(&self, index: usize) -> &'a Session {
+        match index.checked_sub(self.sessions.len()) {
+            Some(index) => self.aside.sessions[index],
+            None => self.sessions[index],
+        }
     }
 
     /// Show a button below the sessions, with its key.
@@ -90,7 +119,14 @@ impl<'a> Sidebar<'a> {
             rows.extend((next..next + group.sessions).map(Row::Session));
             next += group.sessions;
         }
-        rows.extend((next..self.sessions.len()).map(Row::Session));
+        let open = self.sessions.len();
+        rows.extend((next..open).map(Row::Session));
+        if !self.aside.sessions.is_empty() {
+            rows.push(Row::Aside);
+            if self.aside.shown {
+                rows.extend((open..open + self.aside.sessions.len()).map(Row::Session));
+            }
+        }
         let height = list.height as usize;
         let selected = rows.iter().position(|r| *r == Row::Session(self.selected_index));
         // Projects without sessions come last. Show them if there is room.
@@ -109,6 +145,7 @@ impl<'a> Sidebar<'a> {
         }
         self.visible_rows(list).get((at.y - list.y) as usize).map(|row| match *row {
             Row::Group(i) => SidebarTarget::Group(i),
+            Row::Aside => SidebarTarget::Aside,
             Row::Session(i) => SidebarTarget::Session(i),
         })
     }
@@ -124,7 +161,13 @@ impl<'a> Widget for Sidebar<'a> {
         let mut block = theme::block(self.has_focus).title(title);
         // How many sessions can't go on by themselves, as the most urgent looks.
         let waiting = || {
-            self.sessions.iter().map(|s| Look::of(&s.status)).filter(|look| look.urgency > 0)
+            // An error in a session that was set aside is no news.
+            let asking = self.aside.sessions.iter().filter(|s| asks(s));
+            self.sessions
+                .iter()
+                .chain(asking)
+                .map(|s| Look::of(&s.status))
+                .filter(|look| look.urgency > 0)
         };
         if let Some(look) = waiting().max_by_key(|look| look.urgency) {
             let count = format!(" {} {} ", look.symbol, waiting().count());
@@ -139,6 +182,11 @@ impl<'a> Widget for Sidebar<'a> {
             let area = Rect { y, height: 1, ..list_area };
             match row {
                 Row::Group(i) => Widget::render(self.heading(i, area.width), area, buf),
+                Row::Aside => {
+                    let label = format!("Set aside ({})", self.aside.sessions.len());
+                    let line = spread(&label, theme::dim(), '─', &self.aside.action, area.width);
+                    Widget::render(line, area, buf);
+                }
                 Row::Session(i) => self.render_session(i, area, buf),
             }
         }
@@ -160,7 +208,7 @@ impl Sidebar<'_> {
 
     /// A session with its status at the end of the row.
     fn render_session(&self, index: usize, area: Rect, buf: &mut Buffer) {
-        let session = self.sessions[index];
+        let session = self.session(index);
         let is_active = self.active_session_id == Some(session.id.as_str());
         let look = Look::of(&session.status);
         let color = Style::default().fg(look.color);
@@ -175,7 +223,13 @@ impl Sidebar<'_> {
         }
 
         let marker = if is_active { theme::MARKER } else { " " };
-        let status = session.status_label();
+        let mut status = session.status_label().to_string();
+        if session.set_aside.is_some() && !asks(session) {
+            // It is not below its project, so name that instead.
+            status = shorten(&projects::folder_name(&session.working_dir), area.width as usize / 2);
+            label = theme::dim();
+            name = name.fg(DIM);
+        }
         // Marker, symbol, and a space after the symbol, name and status.
         let room = (area.width as usize).saturating_sub(5 + status.width());
         let shown = shorten(&session.nickname, room);
@@ -193,6 +247,12 @@ impl Sidebar<'_> {
             theme::select(area, background, buf);
         }
     }
+}
+
+/// Whether the session waits for an answer.
+fn asks(session: &Session) -> bool {
+    let SessionStatus::NeedsAttention { reason, .. } = &session.status else { return false };
+    matches!(reason, AttentionReason::PermissionPrompt { .. })
 }
 
 /// The text without control characters, which folder names may hold, and cut off
@@ -400,6 +460,36 @@ mod tests {
         assert!(title(&[&done, &running]).ends_with("──╮"));
         assert!(title(&[&done, &asking]).ends_with(" ● 1 ╮"));
         assert!(title(&[&asking, &failed]).ends_with(" ✗ 2 ╮"));
+    }
+
+    #[test]
+    fn sessions_set_aside_are_listed_below_the_others() {
+        let open = running_session("s1", "busy");
+        let mut done = attention_session("s2", "fix-login", AttentionReason::Completed);
+        let mut asking = attention_session("s3", "add-cart", AttentionReason::PermissionPrompt {
+            tool_name: "Bash".into(),
+            tool_use_id: None,
+        });
+        (done.set_aside, asking.set_aside) = (Some(2), Some(1));
+        done.working_dir = "/code/website".into();
+        let (open, aside) = ([&open], [&done, &asking]);
+        let groups = [ProjectGroup {
+            name: "shop".into(),
+            action: "+".into(),
+            current: true,
+            sessions: 1,
+        }];
+        let widget = |shown| {
+            let aside = Aside { sessions: &aside, shown, action: "show S".into() };
+            Sidebar::new(&open, None, 0, true).groups(&groups).aside(aside)
+        };
+        let area = Rect::new(0, 0, 30, 8);
+        let target = |shown, y| widget(shown).target_at(area, Position::new(5, y));
+        assert_eq!(target(false, 3), Some(SidebarTarget::Aside));
+        assert_eq!(target(false, 4), None);
+        assert_eq!(target(true, 4), Some(SidebarTarget::Session(1)));
+        let shown = [false, true].map(|shown| render_to_string(widget(shown), 30, 8));
+        insta::assert_snapshot!(shown.join("\n"));
     }
 
     #[test]

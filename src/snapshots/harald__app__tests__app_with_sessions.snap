@@ -25,4 +25,4 @@ expression: output
 │                                                      ││                      │
 │         Press Ctrl+T to create a new session         ││ + Other project…  ^N │
 ╰──────────────────────────────────────────────────────╯╰──────────────────────╯
- harald  SIDEBAR │ ✓ all clear │ ^Q quit  ^T new  ^W kill  v changes  ^G sidebar
+ harald  SIDEBAR │ ✓ all clear │ ^Q quit  ^T new  ^W kill  v changes  s aside

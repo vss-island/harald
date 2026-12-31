@@ -67,6 +67,9 @@ pub struct Session {
     pub repo_path: Option<PathBuf>,
     /// The name is a placeholder until the user's first message.
     pub unnamed: bool,
+    /// When the user set it aside, in seconds since the Unix epoch. It is then
+    /// listed apart from the others, until something happens in it.
+    pub set_aside: Option<u64>,
     pub status: SessionStatus,
     pub created_at: Instant,
 }
@@ -88,6 +91,7 @@ impl Session {
             worktree_path: None,
             repo_path: None,
             unnamed: false,
+            set_aside: None,
             status: SessionStatus::Starting,
             created_at: Instant::now(),
         }

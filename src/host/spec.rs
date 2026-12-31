@@ -32,6 +32,9 @@ pub struct HostSpec {
     /// See `Session::unnamed`.
     #[serde(default)]
     pub unnamed: bool,
+    /// See `Session::set_aside`.
+    #[serde(default)]
+    pub set_aside: Option<u64>,
 }
 
 impl HostSpec {
@@ -61,13 +64,11 @@ impl HostSpec {
             .context("writing session file")
     }
 
-    /// Change the name of a session that is running. Its host does not need
-    /// to know, because it only reads the file when it starts.
-    pub fn rename(path: &Path, nickname: &str, prompt: &str) -> Result<()> {
+    /// Change what is saved about a session that is running. Its host does not
+    /// need to know, because it only reads the file when it starts.
+    pub fn update(path: &Path, change: impl FnOnce(&mut Self)) -> Result<()> {
         let mut spec = Self::load(path)?;
-        spec.nickname = nickname.to_string();
-        spec.prompt = prompt.to_string();
-        spec.unnamed = false;
+        change(&mut spec);
         // Replaced in one step, so that a crash cannot leave half a file.
         let partial = path.with_extension("partial");
         let _ = std::fs::remove_file(&partial);
@@ -175,11 +176,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(spec.nickname, "n");
-        assert!(!spec.unnamed);
+        assert!(!spec.unnamed && spec.set_aside.is_none());
     }
 
     #[test]
-    fn a_session_can_be_renamed() {
+    fn what_is_saved_about_a_session_can_change() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("s.json");
         let spec = HostSpec {
@@ -196,12 +197,13 @@ mod tests {
             rows: 24,
             created_at: 1,
             unnamed: true,
+            set_aside: None,
         };
         spec.save(&path).unwrap();
-        HostSpec::rename(&path, "fix-it", "fix it").unwrap();
+        HostSpec::update(&path, |spec| spec.nickname = "fix-it".into()).unwrap();
+        HostSpec::update(&path, |spec| spec.set_aside = Some(7)).unwrap();
         let spec = HostSpec::load(&path).unwrap();
-        assert_eq!((spec.nickname.as_str(), spec.prompt.as_str()), ("fix-it", "fix it"));
-        assert!(!spec.unnamed);
+        assert_eq!((spec.nickname.as_str(), spec.set_aside), ("fix-it", Some(7)));
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 }

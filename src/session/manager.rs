@@ -157,6 +157,7 @@ impl SessionManager {
                 rows: self.pane_size.1,
                 created_at: HostSpec::now_epoch(),
                 unnamed,
+                set_aside: None,
             })
             .await;
         let client = match launched {
@@ -203,10 +204,30 @@ impl SessionManager {
 
         // So that it still has the name after Harald restarts.
         let saved = spec::state_dir().and_then(|dir| {
-            HostSpec::rename(&HostPaths::new(&dir, id.as_str()).spec, &name, message)
+            HostSpec::update(&HostPaths::new(&dir, id.as_str()).spec, |spec| {
+                spec.nickname = name;
+                spec.prompt = message.to_string();
+                spec.unnamed = false;
+            })
         });
         if let Err(e) = saved {
             tracing::warn!(session_id = %id, "could not save the session's name: {e:#}");
+        }
+    }
+
+    /// Set a session aside, or bring it back.
+    pub fn set_aside(&mut self, id: &SessionId, aside: bool) {
+        let Some(session) = self.sessions.get_mut(id) else { return };
+        session.set_aside = aside.then(HostSpec::now_epoch);
+        let when = session.set_aside;
+
+        // So that it is still where it was after Harald restarts.
+        let saved = spec::state_dir().and_then(|dir| {
+            let path = HostPaths::new(&dir, id.as_str()).spec;
+            HostSpec::update(&path, |spec| spec.set_aside = when)
+        });
+        if let Err(e) = saved {
+            tracing::warn!(session_id = %id, "could not save that the session is set aside: {e:#}");
         }
     }
 
@@ -247,6 +268,7 @@ impl SessionManager {
                 spec.provider_id.clone(),
             );
             session.unnamed = spec.unnamed;
+            session.set_aside = spec.set_aside;
             session.created_at = spec.created_instant();
             if spec.worktree_path.is_some() {
                 session.repo_path = crate::worktree::git_toplevel(&spec.working_dir).await.ok();
@@ -345,10 +367,6 @@ impl SessionManager {
 
     pub fn sessions(&self) -> impl Iterator<Item = &Session> {
         self.sessions.values()
-    }
-
-    pub fn session_count(&self) -> usize {
-        self.sessions.len()
     }
 
     /// Provider display names from the registry (for dialog population).
