@@ -12,7 +12,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::dialogs::{dialog_block, TextInput};
 use super::theme;
-use crate::session::model::{Session, SessionId};
+use crate::session::model::{Said, Session, SessionId};
 
 /// Rows of the message being written that are shown at once.
 const INPUT_ROWS: usize = 6;
@@ -31,6 +31,8 @@ pub struct Sending {
     pub since: Instant,
     /// It is in the prompt, and Enter was pressed.
     pub entered: bool,
+    /// The latest message when Enter was pressed.
+    pub before: Option<Said>,
 }
 
 impl ReplyBox {
@@ -73,17 +75,18 @@ impl ReplyView<'_> {
             return None;
         }
         let inner = width - 4;
+        // Around them are the border and the rule between the two.
         let written = write_rows(&self.reply.input, inner as usize).0.len().min(INPUT_ROWS) as u16;
+        let written = written.min(content.height - 4);
         let said = wrap(&self.message().0, inner as usize).len() as u16;
         let most = (content.height * 2 / 3).max(8);
-        // Around it are the border and the rule between the two.
         let said = said.min(most.saturating_sub(written + 3)).max(1);
         let height = said + written + 3;
         let area = Rect {
             x: content.x + (content.width - width) / 2,
-            y: content.bottom() - height.min(content.height),
+            y: content.bottom() - height,
             width,
-            height: height.min(content.height),
+            height,
         };
         let row = |y, height| Rect { x: area.x + 2, y, width: inner, height };
         Some(Layout {
@@ -248,7 +251,7 @@ fn write_rows(input: &TextInput, width: usize) -> (Vec<String>, (usize, usize)) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session::model::{AttentionReason, Said};
+    use crate::session::model::AttentionReason;
     use crate::tui::test_helpers::*;
 
     fn written(text: &str) -> ReplyBox {
@@ -297,6 +300,15 @@ mod tests {
                 draw(&written(text), &session, width, height);
             }
         }
+    }
+
+    #[test]
+    fn a_long_reply_stays_inside_a_small_box() {
+        let session = attention_session("s1", "add-cart", AttentionReason::Completed);
+        let output = draw(&written("1\n2\n3\n4\n5\n6"), &session, 24, 8);
+        let last = output.lines().rfind(|l| !l.trim().is_empty()).unwrap();
+        assert!(last.contains('╰') && last.contains('╯'), "{output}");
+        assert!(output.contains(" 6"), "{output}");
     }
 
     #[test]

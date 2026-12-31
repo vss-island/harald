@@ -44,7 +44,7 @@ A session comes back by itself when you send it a message, and when it asks for 
 Press `Alt+r` in a session to answer another one without leaving it. A box opens at the bottom with what that session last said. Write your message and press `Enter`: Harald sends it, and you are back where you were. In the sidebar, `r` does the same for the selected session.
 
 - `Alt+r` picks the session with the latest news: one that has finished or asks something. `↑` and `↓` choose another.
-- `Esc` closes the box and keeps what you wrote, until you quit Harald.
+- `Esc` closes the box and keeps what you wrote, until you quit Harald. A message that is being sent still goes out.
 - A session that is working gets your message when Claude Code is ready for it.
 - A question with choices, such as a permission prompt, can't be answered from the box. `Tab` opens the session.
 - Commands such as `/compact` work too. Write them out in full: as in Claude Code, a part of a name runs the first command that matches, so `/cle` runs `/clear`. A message can't start with `!` or end with `\`, which mean something else in Claude Code's prompt.

@@ -53,10 +53,14 @@ impl App {
         if self.focus != Focus::Reply {
             self.focus_before_reply = self.focus;
         }
+        self.focus = Focus::Reply;
+        // One that is still on its way comes first, and takes a moment.
+        if self.reply.as_ref().is_some_and(|r| r.sending.is_some()) {
+            return;
+        }
         self.keep_draft();
         let draft = self.reply_drafts.remove(&id).unwrap_or_default();
         self.reply = Some(ReplyBox::new(id, draft));
-        self.focus = Focus::Reply;
     }
 
     /// Keep what was written, for when the box opens again for this session.
@@ -66,13 +70,22 @@ impl App {
         }
     }
 
+    /// A message that is on its way is still sent, out of sight.
     pub(super) fn close_reply(&mut self) {
-        self.keep_draft();
-        self.focus = self.focus_before_reply;
+        if self.reply.as_ref().is_some_and(|r| r.sending.is_none()) {
+            self.keep_draft();
+        }
+        self.leave_reply();
+    }
+
+    fn leave_reply(&mut self) {
+        if self.focus == Focus::Reply {
+            self.focus = self.focus_before_reply;
+        }
     }
 
     pub(super) fn reply_view(&self) -> Option<ReplyView<'_>> {
-        let reply = self.reply.as_ref()?;
+        let reply = self.reply.as_ref().filter(|_| self.focus == Focus::Reply)?;
         let session = self.session_manager.get(&reply.target)?;
         Some(ReplyView { reply, session, others: self.session_manager.sessions().count() > 1 })
     }
@@ -183,36 +196,55 @@ impl App {
             client.send_input(term_keys::encode_paste(piece, true));
         }
         if let Some(reply) = &mut self.reply {
-            reply.sending = Some(Sending { since: Instant::now(), entered: false });
+            reply.sending = Some(Sending { since: Instant::now(), entered: false, before: None });
         }
         self.continue_reply();
     }
 
     /// Take the next step in sending a message, if the session is ready for it.
-    pub fn continue_reply(&mut self) {
-        let Some(reply) = &self.reply else { return };
-        let Some(sending) = &reply.sending else { return };
-        let (id, since, entered) = (reply.target.clone(), sending.since, sending.entered);
-        let text = reply.input.text.trim().to_string();
-        let Some(client) = self.session_manager.hosted(&id) else { return };
+    /// Returns whether that changed what is on screen.
+    pub fn continue_reply(&mut self) -> bool {
+        let Some(reply) = &mut self.reply else { return false };
+        let Some(sending) = &mut reply.sending else { return false };
+        let id = &reply.target;
+        let (Some(session), Some(client)) =
+            (self.session_manager.get(id), self.session_manager.hosted(id))
+        else {
+            // It was killed.
+            self.reply = None;
+            self.leave_reply();
+            return true;
+        };
         // Sessions that are not on screen report nothing new until this.
         client.clear_dirty();
-        let line = self.session_manager.prompt_line(&id);
-        if !entered && line == PromptLine::Text {
+        let line = self.session_manager.prompt_line(id);
+        // The news of a question can be here before the question is on screen.
+        let asks = session.question().is_some();
+        if !sending.entered && line == PromptLine::Text && !asks {
             client.send_input(b"\r".to_vec());
-            if let Some(reply) = &mut self.reply {
-                reply.sending = Some(Sending { since: Instant::now(), entered: true });
+            let before = session.last_said.clone();
+            *sending = Sending { since: Instant::now(), entered: true, before };
+            false
+        } else if sending.entered && line != PromptLine::Text {
+            // A quick answer can be here already, and is the later of the two.
+            if session.last_said == sending.before {
+                let said = Said::new(true, reply.input.text.trim());
+                let id = id.clone();
+                self.session_manager.set_last_said(&id, said);
             }
-        } else if entered && line != PromptLine::Text {
-            self.session_manager.set_last_said(&id, Said::new(true, &text));
             self.reply = None;
-            self.focus = self.focus_before_reply;
-        } else if since.elapsed() > SEND_TIMEOUT {
-            if let Some(reply) = &mut self.reply {
-                reply.sending = None;
+            self.leave_reply();
+            true
+        } else if sending.since.elapsed() > SEND_TIMEOUT {
+            reply.sending = None;
+            self.error =
+                Some(format!("{} did not take the message. Tab opens it", session.nickname));
+            if self.focus != Focus::Reply {
+                self.keep_draft();
             }
-            let name = self.session_manager.get(&id).map_or("The session", |s| &s.nickname);
-            self.error = Some(format!("{name} did not take the message. Tab opens it"));
+            true
+        } else {
+            false
         }
     }
 }
@@ -354,6 +386,86 @@ mod tests {
         press(&mut app, KeyCode::Enter).await;
         assert!(app.error.as_ref().unwrap().contains("has ended"));
         assert_eq!(app.reply.as_ref().unwrap().input.text, "a");
+    }
+
+    /// Writing "hi" to s2, whose screen shows this prompt. Its input goes nowhere.
+    async fn app_sending(prompt: &str) -> App {
+        let mut app = app_after(&[("s2", Stop)]);
+        show_prompt(&mut app, prompt);
+        alt_r(&mut app).await;
+        let reply = app.reply.as_mut().unwrap();
+        reply.input.set("hi".into());
+        reply.sending = Some(Sending { since: Instant::now(), entered: false, before: None });
+        app
+    }
+
+    fn show_prompt(app: &mut App, prompt: &str) {
+        let paths = crate::host::spec::HostPaths::new(std::path::Path::new("/nonexistent"), "s2");
+        let rule = "─".repeat(80);
+        let screen = format!("{rule}\r\n❯ {prompt}\r\n{rule}\r\n");
+        let client = crate::host::client::HostClient::showing(&paths, &screen);
+        app.session_manager.insert_test_client(sid("s2"), client);
+    }
+
+    fn entered(app: &App) -> bool {
+        app.reply.as_ref().unwrap().sending.as_ref().unwrap().entered
+    }
+
+    fn last_said(app: &App) -> &str {
+        &app.session_manager.get(&sid("s2")).unwrap().last_said.as_ref().unwrap().text
+    }
+
+    #[tokio::test]
+    async fn enter_is_not_pressed_once_a_question_is_known() {
+        let mut app = app_sending("hi").await;
+        app.handle_hook_event(make_hook("s2", PermissionRequest));
+        app.continue_reply();
+        assert!(!entered(&app));
+
+        let mut app = app_sending("").await;
+        app.continue_reply();
+        assert!(!entered(&app));
+        show_prompt(&mut app, "hi");
+        app.continue_reply();
+        assert!(entered(&app));
+    }
+
+    #[tokio::test]
+    async fn a_message_is_sent_after_the_box_was_closed() {
+        let mut app = app_sending("hi").await;
+        press(&mut app, KeyCode::Esc).await;
+        assert!(app.focus == Focus::MainArea && app.reply_view().is_none());
+        app.continue_reply();
+        assert!(entered(&app));
+        // Opening the box again shows it, instead of a draft to send twice.
+        alt_r(&mut app).await;
+        assert!(app.reply_view().is_some() && entered(&app));
+        press(&mut app, KeyCode::Esc).await;
+        show_prompt(&mut app, "");
+        assert!(app.continue_reply());
+        assert!(app.reply.is_none() && app.reply_drafts.is_empty());
+        assert_eq!((app.focus, last_said(&app)), (Focus::MainArea, "hi"));
+
+        // One that is not taken becomes a draft again.
+        let mut app = app_sending("").await;
+        press(&mut app, KeyCode::Esc).await;
+        let long_ago = Instant::now().checked_sub(SEND_TIMEOUT * 2).unwrap();
+        app.reply.as_mut().unwrap().sending.as_mut().unwrap().since = long_ago;
+        assert!(app.continue_reply());
+        assert!(app.reply.is_none() && app.error.is_some());
+        assert_eq!(app.reply_drafts[&sid("s2")].text, "hi");
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_came_first_stays_the_latest_message() {
+        let mut app = app_sending("hi").await;
+        app.continue_reply();
+        let mut stop = make_hook("s2", Stop);
+        stop.last_assistant_message = Some("hello".into());
+        app.handle_hook_event(stop);
+        show_prompt(&mut app, "");
+        assert!(app.continue_reply());
+        assert_eq!(last_said(&app), "hello");
     }
 
     #[test]

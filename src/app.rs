@@ -192,7 +192,8 @@ pub struct App {
     publish_runs: u64,
     /// Comments that were not sent before their diff view was closed.
     unsent_comments: HashMap<SessionId, Vec<Comment>>,
-    /// Open while the focus is `Focus::Reply`.
+    /// Shown while the focus is `Focus::Reply`. It stays after that only until
+    /// its message is sent.
     reply: Option<ReplyBox>,
     /// Messages that were not sent before their box was closed.
     reply_drafts: HashMap<SessionId, TextInput>,
@@ -1654,9 +1655,10 @@ impl App {
             &sessions,
             self.active_session_id.as_ref().map(|id| id.as_str()),
             // While writing to a session, that one is marked.
-            self.reply
-                .as_ref()
-                .and_then(|reply| ids.iter().position(|id| *id == reply.target))
+            self.reply_view()
+                .and_then(|view| {
+                    self.session_ids().iter().position(|id| *id == view.reply.target)
+                })
                 .unwrap_or(self.sidebar_index),
             self.focus == Focus::Sidebar,
         );

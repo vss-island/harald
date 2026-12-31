@@ -163,6 +163,14 @@ impl HostClient {
         Self { shared, requests: channel().0 }
     }
 
+    /// One that seems to run, with this on its screen.
+    #[cfg(test)]
+    pub fn showing(paths: &HostPaths, text: &str) -> Self {
+        let client = Self::lost(paths, text);
+        *client.shared.state.lock().unwrap() = LinkState::Running;
+        client
+    }
+
     pub fn state(&self) -> LinkState {
         *self.shared.state.lock().unwrap()
     }
