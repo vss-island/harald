@@ -272,7 +272,7 @@ async fn run_tui() -> Result<()> {
     // Setup runtime directory
     let rt_dir = runtime_dir("harald");
     tracing::info!("runtime dir: {}", rt_dir.display());
-    let old_sessions = legacy::move_folder(&runtime_dir(legacy::NAME), &rt_dir);
+    let old_sessions = legacy::move_folder(&runtime_dir(legacy::NAME), &rt_dir, legacy::was_used());
     ensure_runtime_dir(&rt_dir)?;
     install_hook_script(&rt_dir, "harald-hook.py")?;
     if old_sessions {

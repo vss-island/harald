@@ -5,6 +5,7 @@
 //! folders that move leave a link behind.
 
 use std::ffi::OsString;
+use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -56,10 +57,18 @@ pub fn copy_projects(data_dir: &Path, new: &Path) {
     }
 }
 
+/// Whether Herald was ever used here. It always wrote logs.
+pub fn was_used() -> bool {
+    dirs::data_dir().is_some_and(|dir| dir.join(NAME).exists())
+}
+
 /// Move the files of running sessions from `old` to `new`, and make `old` a
-/// link to it. Returns whether it is one now.
-pub fn move_folder(old: &Path, new: &Path) -> bool {
-    match try_move_folder(old, new) {
+/// link to it. Returns whether `old` leads to the files now.
+///
+/// With `restore`, a link that is missing is made again. macOS removes old
+/// files from the temporary folder, and sessions need the link.
+pub fn move_folder(old: &Path, new: &Path, restore: bool) -> bool {
+    match try_move_folder(old, new, restore) {
         Ok(linked) => linked,
         Err(e) => {
             tracing::warn!("could not move {} to {}: {e:#}", old.display(), new.display());
@@ -68,10 +77,15 @@ pub fn move_folder(old: &Path, new: &Path) -> bool {
     }
 }
 
-fn try_move_folder(old: &Path, new: &Path) -> Result<bool> {
-    let Ok(found) = std::fs::symlink_metadata(old) else { return Ok(false) };
-    if found.is_symlink() {
-        return Ok(std::fs::read_link(old)? == new);
+fn try_move_folder(old: &Path, new: &Path, restore: bool) -> Result<bool> {
+    let link = || std::os::unix::fs::symlink(new, old).context("leaving a link");
+    let found = match std::fs::symlink_metadata(old) {
+        Ok(found) => found,
+        Err(e) if e.kind() == ErrorKind::NotFound && restore => return link().map(|()| true),
+        Err(_) => return Ok(false),
+    };
+    if std::fs::read_link(old).is_ok_and(|target| target == new) {
+        return Ok(true);
     }
     // The folder can be in /tmp, where anybody could have made one.
     if !found.is_dir() || found.uid() != crate::current_uid() {
@@ -79,14 +93,24 @@ fn try_move_folder(old: &Path, new: &Path) -> Result<bool> {
     }
     if !new.exists() {
         std::fs::create_dir_all(new.parent().context("no parent folder")?)?;
-        std::fs::rename(old, new)?;
+        match std::fs::rename(old, new) {
+            // The user keeps the old folder on another disk. Leave it there.
+            Err(e) if e.kind() == ErrorKind::CrossesDevices => {
+                std::os::unix::fs::symlink(old, new).context("linking to the old folder")?;
+                return Ok(true);
+            }
+            result => result?,
+        }
+    } else if old.canonicalize()? == new.canonicalize()? {
+        return Ok(true);
     } else {
         // Both were in use. Sessions have unique names, but do not start
-        // something that cannot be finished.
+        // something that cannot be finished. The hook script is written again.
         let entries = || anyhow::Ok(std::fs::read_dir(old)?.collect::<Result<Vec<_>, _>>()?);
         for entry in entries()? {
             anyhow::ensure!(
-                std::fs::symlink_metadata(new.join(entry.file_name())).is_err(),
+                entry.file_name() == HOOK_SCRIPT
+                    || std::fs::symlink_metadata(new.join(entry.file_name())).is_err(),
                 "both have {}",
                 entry.file_name().display()
             );
@@ -96,7 +120,7 @@ fn try_move_folder(old: &Path, new: &Path) -> Result<bool> {
         }
         std::fs::remove_dir(old)?;
     }
-    std::os::unix::fs::symlink(new, old).context("leaving a link")?;
+    link()?;
     tracing::info!("moved {} to {}", old.display(), new.display());
     Ok(true)
 }
@@ -183,29 +207,47 @@ mod tests {
     fn a_moved_folder_can_be_reached_by_both_names() {
         let dir = tempfile::tempdir().unwrap();
         let (old, new) = (dir.path().join("old/run"), dir.path().join("new/run"));
-        assert!(!move_folder(&old, &new));
+        assert!(!move_folder(&old, &new, false));
         std::fs::create_dir_all(&old).unwrap();
         std::fs::write(old.join("a.sock"), "a").unwrap();
-        assert!(move_folder(&old, &new));
+        assert!(move_folder(&old, &new, false));
         assert!(new.join("a.sock").exists() && old.join("a.sock").exists());
-        assert!(move_folder(&old, &new));
+        assert!(move_folder(&old, &new, false));
 
         // The old version made the folder again.
         std::fs::remove_file(&old).unwrap();
         std::fs::create_dir(&old).unwrap();
         std::fs::write(old.join("b.sock"), "b").unwrap();
-        assert!(move_folder(&old, &new));
+        assert!(move_folder(&old, &new, false));
         for name in ["a.sock", "b.sock"] {
             assert!(new.join(name).exists() && old.join(name).exists(), "{name}");
         }
+
+        // The link was removed, and then the old version made the folder again.
+        std::fs::remove_file(&old).unwrap();
+        assert!(!move_folder(&old, &new, false));
+        assert!(move_folder(&old, &new, true));
+        assert!(old.join("a.sock").exists());
+        std::fs::remove_file(&old).unwrap();
+        std::fs::create_dir(&old).unwrap();
+        for folder in [&old, &new] {
+            std::fs::write(folder.join(HOOK_SCRIPT), "").unwrap();
+        }
+        assert!(move_folder(&old, &new, false));
 
         // Nothing is overwritten or half moved.
         std::fs::remove_file(&old).unwrap();
         std::fs::create_dir(&old).unwrap();
         std::fs::write(old.join("b.sock"), "other").unwrap();
         std::fs::write(old.join("c.sock"), "c").unwrap();
-        assert!(!move_folder(&old, &new));
+        assert!(!move_folder(&old, &new, false));
         assert_eq!(std::fs::read_dir(&old).unwrap().count(), 2);
         assert_eq!(std::fs::read_to_string(new.join("b.sock")).unwrap(), "b");
+
+        // The new name can be the link, if the old folder is on another disk.
+        std::fs::remove_dir_all(&new).unwrap();
+        std::os::unix::fs::symlink(&old, &new).unwrap();
+        assert!(move_folder(&old, &new, false));
+        assert!(old.join("c.sock").exists());
     }
 }

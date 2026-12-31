@@ -135,7 +135,7 @@ pub fn take_over_old_sessions() {
         return;
     }
     if let (Some(home), Ok(new)) = (dirs::home_dir(), state_dir()) {
-        legacy::move_folder(&home.join(legacy::STATE_FOLDER).join("run"), &new);
+        legacy::move_folder(&home.join(legacy::STATE_FOLDER).join("run"), &new, false);
     }
 }
 

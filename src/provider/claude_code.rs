@@ -67,8 +67,10 @@ fn shell_escape(s: String) -> String {
 
 /// Write the settings that make Claude Code report a session's events.
 fn write_hook_config(ctx: &HookSetupContext) -> Result<()> {
+    // Python exits with 2 if the script is missing, which makes Claude Code
+    // block what the user does.
     let command = format!(
-        "CLAUDE_SESSION_ID={} HARALD_SOCKET={} python3 {}",
+        "CLAUDE_SESSION_ID={} HARALD_SOCKET={} python3 {} || true",
         shell_escape(ctx.session_id.to_string()),
         shell_escape(ctx.socket_path.display().to_string()),
         shell_escape(ctx.hook_script_path.display().to_string())
