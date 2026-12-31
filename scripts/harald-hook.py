@@ -30,7 +30,7 @@ def deliver(socket_path, session_id, event_raw):
 
 def main():
     session_id = os.environ.get("CLAUDE_SESSION_ID", "unknown")
-    socket_path = os.environ.get("HARALD_SOCKET", "")
+    socket_path = os.environ.get("HARALD_SOCKET") or os.environ.get("HERALD_SOCKET", "")
     if not socket_path:
         return
 

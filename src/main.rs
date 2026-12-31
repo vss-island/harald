@@ -4,6 +4,7 @@ mod diff;
 mod events;
 mod host;
 mod input;
+mod legacy;
 mod projects;
 mod provider;
 mod session;
@@ -54,7 +55,7 @@ enum AppEvent {
 /// Get the current user's UID.
 ///
 /// SAFETY: `libc::getuid()` has no preconditions and cannot fail.
-fn current_uid() -> u32 {
+pub(crate) fn current_uid() -> u32 {
     unsafe { libc::getuid() }
 }
 
@@ -88,12 +89,12 @@ pub(crate) fn user_umask() -> Option<libc::mode_t> {
 }
 
 /// Determine the runtime directory for sockets and buffers.
-fn runtime_dir() -> PathBuf {
+fn runtime_dir(name: &str) -> PathBuf {
     if let Ok(xdg) = std::env::var("XDG_RUNTIME_DIR") {
-        PathBuf::from(xdg).join("harald")
+        PathBuf::from(xdg).join(name)
     } else {
         let uid = current_uid();
-        std::env::temp_dir().join(format!("harald-{}", uid))
+        std::env::temp_dir().join(format!("{name}-{uid}"))
     }
 }
 
@@ -141,8 +142,8 @@ pub(crate) fn ensure_runtime_dir(dir: &Path) -> Result<()> {
 }
 
 /// Install the hook script to the runtime directory.
-fn install_hook_script(runtime_dir: &Path) -> Result<PathBuf> {
-    let hook_path = runtime_dir.join("harald-hook.py");
+fn install_hook_script(runtime_dir: &Path, name: &str) -> Result<PathBuf> {
+    let hook_path = runtime_dir.join(name);
     let script = include_str!("../scripts/harald-hook.py");
     std::fs::write(&hook_path, script).context("writing hook script")?;
     #[cfg(unix)]
@@ -269,10 +270,15 @@ async fn run_tui() -> Result<()> {
     tracing::info!("pid: {}, uid: {}", std::process::id(), current_uid());
 
     // Setup runtime directory
-    let rt_dir = runtime_dir();
+    let rt_dir = runtime_dir("harald");
     tracing::info!("runtime dir: {}", rt_dir.display());
+    let old_sessions = legacy::move_folder(&runtime_dir(legacy::NAME), &rt_dir);
     ensure_runtime_dir(&rt_dir)?;
-    install_hook_script(&rt_dir)?;
+    install_hook_script(&rt_dir, "harald-hook.py")?;
+    if old_sessions {
+        // They still run it by its old name.
+        install_hook_script(&rt_dir, legacy::HOOK_SCRIPT)?;
+    }
 
     eprintln!("harald: log file at {}", log_path.display());
 
@@ -295,9 +301,7 @@ async fn run_tui() -> Result<()> {
     let mut terminal = Terminal::new(backend)?;
 
     let size = terminal.size()?;
-    let config_path = std::env::current_dir()
-        .unwrap_or_default()
-        .join("harald.toml");
+    let config_path = legacy::settings_file(&std::env::current_dir().unwrap_or_default());
     let (keybindings, providers_config, sessions_config) = config::load_config(&config_path);
 
     let mut registry = ProviderRegistry::new();
@@ -314,7 +318,7 @@ async fn run_tui() -> Result<()> {
     let (final_tx, final_rx) = mpsc::unbounded_channel::<AppEvent>();
     let backend = sessions_config
         .backend
-        .with_override(std::env::var("HARALD_BACKEND").ok().as_deref());
+        .with_override(legacy::env("BACKEND").and_then(|v| v.into_string().ok()).as_deref());
     tracing::info!(?backend, "session backend");
     let session_tx = final_tx.clone();
     app.session_manager.configure(
@@ -324,7 +328,9 @@ async fn run_tui() -> Result<()> {
         }),
     );
     if let Some(dir) = dirs::data_dir() {
-        app.load_projects(dir.join("harald").join("projects.json"));
+        let file = dir.join("harald").join("projects.json");
+        legacy::copy_projects(&dir, &file);
+        app.load_projects(file);
     }
     app.set_terminal_size(Rect::new(0, 0, size.width, size.height));
 
@@ -332,6 +338,10 @@ async fn run_tui() -> Result<()> {
     match app.session_manager.discover_hosted().await {
         Ok(discovered) => app.active_session_id = discovered.first().cloned(),
         Err(e) => tracing::warn!("could not look for running sessions: {:#}", e),
+    }
+
+    if let Err(e) = app.session_manager.take_over_old_tmux_sessions().await {
+        tracing::warn!("could not take over sessions from Herald: {:#}", e);
     }
 
     // Try to discover existing tmux sessions, whichever backend is chosen, so

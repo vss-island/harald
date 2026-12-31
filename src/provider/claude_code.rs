@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
+use crate::legacy;
 use crate::provider::{HookSetupContext, LaunchCommand, Provider};
 
 /// Hook event names that Claude Code supports.
@@ -120,7 +121,11 @@ fn is_harald_managed_entry(entry: &serde_json::Value) -> bool {
         hooks.iter().any(|hook| {
             hook["command"]
                 .as_str()
-                .is_some_and(|cmd| cmd.contains("HARALD_SOCKET="))
+                .is_some_and(|cmd| {
+                    ["HARALD_SOCKET", legacy::SOCKET_VARIABLE]
+                        .iter()
+                        .any(|name| cmd.contains(&format!("{name}=")))
+                })
         })
     })
 }
@@ -186,7 +191,7 @@ mod tests {
             })
         };
         let python = entry("CLAUDE_SESSION_ID=a HARALD_SOCKET=/a.sock python3 /harald-hook.py");
-        let bash = entry("CLAUDE_SESSION_ID=b HARALD_SOCKET=/b.sock bash /harald-hook.sh");
+        let bash = entry("CLAUDE_SESSION_ID=b HERALD_SOCKET=/b.sock bash /herald-hook.sh");
         let own = entry("afplay /System/Library/Sounds/Glass.aiff");
         let before = serde_json::json!({
             "hooks": { "Stop": [python, bash], "Notification": [own, python] },

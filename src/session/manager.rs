@@ -7,6 +7,7 @@ use anyhow::{Context, Result};
 use crate::config::BackendKind;
 use crate::host::client::{self, HostClient, Notify};
 use crate::host::spec::{self, HostPaths, HostSpec};
+use crate::legacy;
 use crate::projects;
 use crate::provider::registry::ProviderRegistry;
 use crate::provider::HookSetupContext;
@@ -80,6 +81,18 @@ impl SessionManager {
     fn notifier(&self, session_id: &SessionId) -> Notify {
         let (notify, id) = (self.notify.clone(), session_id.clone());
         Arc::new(move || notify(id.clone()))
+    }
+
+    /// Bring sessions that Herald started in tmux to where Harald looks for them.
+    pub async fn take_over_old_tmux_sessions(&self) -> Result<()> {
+        let options = [
+            PANE_METADATA_KEY,
+            PANE_PROVIDER_KEY,
+            PANE_WORKDIR_KEY,
+            PANE_WORKTREE_KEY,
+            PANE_UNNAMED_KEY,
+        ];
+        legacy::move_tmux_sessions(TMUX_SESSION_NAME, &options).await
     }
 
     /// Ensure the tmux session exists.
@@ -342,6 +355,7 @@ impl SessionManager {
     /// A session whose process is gone, for example after a reboot, is still
     /// listed, so that its worktree does not go unnoticed.
     pub async fn discover_hosted(&mut self) -> Result<Vec<SessionId>> {
+        spec::take_over_old_sessions();
         let mut discovered = Vec::new();
         for (paths, spec) in spec::list(&spec::state_dir()?) {
             let session_id = SessionId(spec.session_id.clone());
@@ -533,7 +547,7 @@ impl SessionManager {
             let unnamed = !parts[6].is_empty();
             let command = parts[7];
 
-            if command == TMUX_SESSION_NAME {
+            if command == TMUX_SESSION_NAME || command == legacy::NAME {
                 tracing::info!(pane_id = %pane_id, "skipping harald's own pane");
                 continue;
             }

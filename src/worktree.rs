@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use tokio::process::Command;
 
+use crate::legacy;
 use crate::session::model::SessionId;
 
 /// Manages git worktree lifecycle for session isolation.
@@ -73,7 +74,7 @@ impl WorktreeManager {
         let branch_name = worktree_path
             .file_name()
             .and_then(|s| s.to_str())
-            .map(|name| format!("harald/{}", name));
+            .map(|name| format!("{}/{}", branch_prefix(worktree_path), name));
 
         let output = Command::new("git")
             .args(["worktree", "remove", "--force"])
@@ -193,6 +194,16 @@ pub async fn git_toplevel(dir: &Path) -> Result<PathBuf> {
     Ok(PathBuf::from(path_str))
 }
 
+/// What the branch of a worktree starts with. Worktrees stay where they were
+/// made, so those from before the new name are still in the old folder.
+fn branch_prefix(worktree_path: &Path) -> &'static str {
+    let is_old = worktree_path
+        .ancestors()
+        .nth(3)
+        .is_some_and(|dir| dir.file_name().is_some_and(|name| name == legacy::NAME));
+    if is_old { legacy::NAME } else { "harald" }
+}
+
 /// Root directory where Harald stores all worktrees across repos.
 /// Matches the data-dir convention used for logs (`dirs::data_dir()/harald/...`).
 fn harald_worktrees_root() -> Result<PathBuf> {
@@ -276,6 +287,14 @@ mod tests {
             std::env::set_var("XDG_DATA_HOME", tmp);
         }
         guard
+    }
+
+    #[test]
+    fn worktrees_from_before_the_rename_have_an_old_branch() {
+        let prefix = |path: &str| branch_prefix(Path::new(path));
+        assert_eq!(prefix("/data/herald/worktrees/shop/cart-12345678"), "herald");
+        assert_eq!(prefix("/data/harald/worktrees/herald/cart-12345678"), "harald");
+        assert_eq!(prefix("/herald/data/harald/worktrees/shop/cart-12345678"), "harald");
     }
 
     #[tokio::test]

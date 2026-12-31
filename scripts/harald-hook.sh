@@ -9,7 +9,7 @@
 set -euo pipefail
 
 SESSION_ID="${CLAUDE_SESSION_ID:-unknown}"
-SOCKET="${HARALD_SOCKET:-}"
+SOCKET="${HARALD_SOCKET:-${HERALD_SOCKET:-}}"
 RUNTIME_DIR="$(dirname "$SOCKET")"
 BUFFER="${RUNTIME_DIR}/${SESSION_ID}.buffer"
 

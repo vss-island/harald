@@ -63,6 +63,7 @@ Harald is a TUI session orchestrator that manages multiple concurrent Claude Cod
 | `src/events/hook_listener.rs` | Unix socket listener with buffer-file recovery for crash resilience |
 | `src/events/status_mapper.rs` | Pure function mapping hook events → SessionStatus transitions |
 | `src/projects.rs` | Recent projects, path completion and names for sessions |
+| `src/legacy.rs` | Finds settings, projects and running sessions from when Harald was called Herald. The only place for the old name, apart from the hook scripts |
 | `src/config.rs` | TOML keybinding config loader (`harald.toml`) |
 | `src/input/batcher.rs` | Keystroke batching — literal keys batched and flushed after 8ms to reduce tmux spawns |
 | `src/input/tmux_keys.rs` | Key-to-tmux escape sequence mapping |
