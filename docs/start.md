@@ -14,11 +14,13 @@ git clone https://github.com/vss-island/herald && cd herald
 cargo install --path .
 ```
 
-This puts `herald` in the folder where Cargo installs programs, usually `~/.cargo/bin`. Start it in the project you want to work on:
+This puts `herald` in the folder where Cargo installs programs, usually `~/.cargo/bin`. Start it in the Git repository you want to work on:
 
 ```sh
 herald
 ```
+
+In a folder without a Git repository, Herald opens the last project you used. Press `N` there to choose the folder.
 
 ## Your first session
 

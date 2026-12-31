@@ -8,7 +8,7 @@ backend = "native"          # or "tmux", the default
 
 [keys.sidebar]
 quit = "Q"
-move_down = ["j", "down", "ctrl+n"]
+move_down = ["j", "down", "ctrl+j"]
 
 [keys.main_area]
 return_to_sidebar = "ctrl+b"
@@ -20,7 +20,7 @@ return_to_sidebar = "ctrl+b"
 
 ## Keys
 
-An action has one key or a list of them, and they replace its default keys. A key that Herald doesn't know is ignored.
+An action has one key or a list of them, and they replace its default keys. A key that Herald doesn't know is ignored, and if none is left, the action keeps its default keys.
 
 Write modifiers in front, as in `ctrl+g`. There are `ctrl`, `shift` and `alt`. Keys with names are `enter`, `esc`, `tab`, `backspace`, `delete`, `space`, `up`, `down`, `left`, `right`, `home`, `end`, `pageup` and `pagedown`.
 

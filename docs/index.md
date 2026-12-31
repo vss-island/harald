@@ -4,8 +4,9 @@ Run many Claude Code sessions in one terminal. Herald watches all of them and br
 
 ```sh
 git clone https://github.com/vss-island/herald && cd herald
-cargo build --release
-./target/release/herald
+cargo install --path .
+cd ~/my-project              # where Claude Code should work
+herald
 ```
 
 ## What it does
