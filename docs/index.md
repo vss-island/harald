@@ -3,7 +3,7 @@
 Run many Claude Code sessions in one terminal. Herald watches all of them and brings up the one that needs you: a question about a permission, an error, or a finished task.
 
 ```sh
-cargo install --git https://github.com/vss-island/herald
+cargo install --git https://github.com/vss-island/harald
 cd ~/my-project              # where Claude Code should work
 herald
 ```

@@ -44,7 +44,7 @@ Herald lets you run multiple Claude Code sessions from a single terminal. It mon
 ## Quick Start
 
 ```bash
-cargo install --git https://github.com/vss-island/herald
+cargo install --git https://github.com/vss-island/harald
 
 cd ~/code/my-project
 herald
@@ -62,7 +62,7 @@ Once Herald is running:
 
 ## Documentation
 
-The documentation is at <https://vss-island.github.io/herald/>, and in [`docs`](docs/index.md):
+The documentation is at <https://vss-island.github.io/harald/>, and in [`docs`](docs/index.md):
 
 - [Get started](docs/start.md)
 - [Sessions, statuses and worktrees](docs/sessions.md)
@@ -78,8 +78,8 @@ The documentation is at <https://vss-island.github.io/herald/>, and in [`docs`](
 ## Building from Source
 
 ```bash
-git clone https://github.com/vss-island/herald
-cd herald
+git clone https://github.com/vss-island/harald
+cd harald
 cargo build --release
 ```
 

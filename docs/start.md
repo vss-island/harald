@@ -10,7 +10,7 @@
 ## Install it
 
 ```sh
-cargo install --git https://github.com/vss-island/herald
+cargo install --git https://github.com/vss-island/harald
 ```
 
 This puts `herald` in the folder where Cargo installs programs, usually `~/.cargo/bin`. Run the same command again to update. Start it in the Git repository you want to work on:

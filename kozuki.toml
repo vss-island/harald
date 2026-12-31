@@ -1,9 +1,9 @@
 # The documentation as a website, made by https://github.com/vss-island/kozuki
 title = "Herald"
-repo = "https://github.com/vss-island/herald"
+repo = "https://github.com/vss-island/harald"
 source = "docs"
 out = "target/docs"
-base = "/herald/"
+base = "/harald/"
 
 [[action]]
 label = "Get started"
