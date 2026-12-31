@@ -1,0 +1,7 @@
+/// The theme of Harald: the king of the giants and his men, among orchids.
+/// What a theme can do: https://github.com/vss-island/kozuki/blob/main/docs/write/theme.md
+namespace theme
+
+pub fn theme() -> look.Theme {
+    look.orchid().showing(look.giants())
+}

@@ -4,8 +4,7 @@ repo = "https://github.com/vss-island/harald"
 source = "docs"
 out = "target/docs"
 base = "/harald/"
-symbol = "giants"
-theme = "orchid"
+theme = "docs/theme.blood"
 
 [[action]]
 label = "Get started"
