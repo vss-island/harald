@@ -26,8 +26,10 @@ impl App {
         let news = |id: &SessionId| match &self.session_manager.get(id)?.status {
             _ if self.is_set_aside(id) => None,
             SessionStatus::NeedsAttention { since, reason } => {
-                // An error that Claude Code works on by itself comes after the rest.
-                Some((!matches!(reason, AttentionReason::ToolError { .. }), *since))
+                // Claude Code goes on by itself after the error of a tool. One
+                // without a tool has ended the turn.
+                let goes_on = matches!(reason, AttentionReason::ToolError { tool_name, .. } if !tool_name.is_empty());
+                Some((!goes_on, *since))
             }
             _ => None,
         };
@@ -241,6 +243,7 @@ mod tests {
         app.open_session(sid("s1"));
         for (id, name) in events {
             let mut event = make_hook(id, name.clone());
+            event.tool_name.take_if(|_| *name == StopFailure);
             event.last_assistant_message = (*name == Stop).then(|| format!("{id} is done"));
             app.handle_hook_event(event);
         }
@@ -267,6 +270,7 @@ mod tests {
             (&[("s3", Stop), ("s2", Stop)], "s2"),
             (&[("s3", PermissionRequest), ("s2", UserPromptSubmit)], "s3"),
             (&[("s3", Stop), ("s2", PostToolUseFailure)], "s3"),
+            (&[("s3", Stop), ("s2", StopFailure)], "s2"),
         ] {
             let mut app = app_after(events);
             alt_r(&mut app).await;

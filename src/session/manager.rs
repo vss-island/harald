@@ -249,7 +249,9 @@ impl SessionManager {
     pub fn set_aside(&mut self, id: &SessionId, aside: bool) {
         let Some(session) = self.sessions.get_mut(id) else { return };
         session.set_aside = aside.then(HostSpec::now_epoch);
-        let when = session.set_aside;
+        // What a session waits for is not known after a restart, so one that
+        // waits for an answer must be in the list then.
+        let when = session.set_aside.filter(|_| !session.status.waits_for_answer());
 
         // So that it is still where it was after Harald restarts.
         let saved = spec::state_dir().and_then(|dir| {

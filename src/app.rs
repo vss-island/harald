@@ -311,6 +311,7 @@ impl App {
                 | HookEventName::PermissionRequest
                 | HookEventName::PostToolUseFailure
                 | HookEventName::Stop
+                | HookEventName::StopFailure
         );
         if brings_back && self.is_set_aside(&session_id) {
             self.bring_back(&session_id);
@@ -346,7 +347,10 @@ impl App {
         // A finished tool call may have changed files.
         let may_change_files = matches!(
             event.hook_event_name,
-            HookEventName::PostToolUse | HookEventName::PostToolUseFailure | HookEventName::Stop
+            HookEventName::PostToolUse
+                | HookEventName::PostToolUseFailure
+                | HookEventName::Stop
+                | HookEventName::StopFailure
         );
         if may_change_files && self.diff.as_ref().is_some_and(|v| v.session_id == session_id) {
             self.load_diff();
@@ -392,6 +396,10 @@ impl App {
         if ended {
             // Nobody can answer it any more.
             status_changed = self.attention_queue.remove(id);
+            let in_a_turn = self.session_manager.get(id).is_some_and(|s| s.status.is_in_a_turn());
+            if in_a_turn && self.is_set_aside(id) {
+                self.bring_back(id);
+            }
             if let Some(session) = self.session_manager.get_mut(id) {
                 if !matches!(session.status, SessionStatus::Stopped) {
                     if let Some(status) =
@@ -2125,6 +2133,7 @@ mod tests {
             (PermissionRequest, true),
             (PostToolUseFailure, true),
             (Stop, true),
+            (StopFailure, true),
             (Notification, false),
             (PostToolUse, false),
         ] {
@@ -2136,6 +2145,26 @@ mod tests {
             app.handle_hook_event(make_hook("s1", event.clone()));
             assert_eq!(app.session_ids().contains(&sid("s1")), comes_back, "{event:?}");
             assert_eq!(app.session_ids()[app.sidebar_index], sid("s2"), "{event:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_session_set_aside_comes_back_when_its_program_ends_during_a_turn() {
+        use HookEventName::*;
+        for (event, comes_back) in
+            [(UserPromptSubmit, true), (PermissionRequest, true), (Stop, false)]
+        {
+            let mut app = app_with_finished_sessions();
+            app.last_keypress = Instant::now();
+            app.handle_hook_event(make_hook("s1", event.clone()));
+            app.sidebar_index = 0;
+            app.handle_key(press('s')).await;
+            assert!(app.is_set_aside(&sid("s1")));
+
+            let paths = crate::host::spec::HostPaths::new(std::path::Path::new("/tmp"), "s1");
+            app.session_manager.insert_test_client(sid("s1"), HostClient::lost(&paths, ""));
+            app.handle_session_update(&sid("s1"));
+            assert_eq!(app.is_set_aside(&sid("s1")), !comes_back, "{event:?}");
         }
     }
 

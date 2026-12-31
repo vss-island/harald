@@ -12,6 +12,7 @@ const MANAGED_EVENTS: &[&str] = &[
     "PostToolUse",
     "PostToolUseFailure",
     "Stop",
+    "StopFailure",
     "Notification",
     "UserPromptSubmit",
     "SubagentStart",

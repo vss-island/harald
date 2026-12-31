@@ -116,7 +116,7 @@ impl AttentionQueue {
                 tool_name: event.tool_name.clone().unwrap_or_default(),
                 tool_use_id: event.tool_use_id.clone(),
             },
-            HookEventName::PostToolUseFailure => AttentionReason::ToolError {
+            HookEventName::PostToolUseFailure | HookEventName::StopFailure => AttentionReason::ToolError {
                 tool_name: event.tool_name.clone().unwrap_or_default(),
                 error: String::new(),
             },
