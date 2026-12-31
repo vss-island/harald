@@ -15,11 +15,11 @@ cargo clippy                   # Lint checks
 cargo insta review             # Review snapshot test changes
 ```
 
-**Prerequisites:** tmux 3.0+ (not for the native backend), Claude Code CLI (`claude`) in PATH, Rust 1.92+.
+**Prerequisites:** Claude Code CLI (`claude`) in PATH, Rust 1.92+.
 
 ## Try your change in the real app
 
-Before calling a change to Harald done, use it. `scripts/drive/drive.py` runs the real Harald with the real Claude Code, in a home folder of its own and without an account (a stand-in answers instead of the API). It needs tmux.
+Before calling a change to Harald done, use it. `scripts/drive/drive.py` runs the real Harald with the real Claude Code, in a home folder of its own and without an account (a stand-in answers instead of the API). It needs tmux, as the terminal to run Harald in.
 
 ```bash
 cargo build
@@ -48,7 +48,7 @@ Harald is a TUI session orchestrator that manages multiple concurrent Claude Cod
 
 ### Core Data Flow
 
-1. **Session launch** — `SessionManager::launch()` creates a tmux window, writes the hooks to a settings file of its own in the runtime directory, runs `claude --settings <file>`, spawns a `HookListener`
+1. **Session launch** — `SessionManager::launch()` writes the hooks to a settings file of its own in the runtime directory, starts a background host process that runs `claude --settings <file>`, spawns a `HookListener`
 2. **Event reception** — Claude Code fires hook events → hook script (Python/Bash) forwards via Unix domain socket → `HookListener` deserializes and sends to `AttentionQueue`
 3. **Priority queue** — `AttentionQueue` maintains at most one entry per session, with priority replacement, error debounce (2s), and a cooldown (5s per tier) in which a session is listed but not switched to. Harald switches to an entry at most once
 4. **Rendering** — Event loop (`main.rs`) uses `tokio::select!` over keyboard events, hook events, and render ticks. `App::render()` draws sidebar + main area via ratatui
@@ -58,34 +58,30 @@ Harald is a TUI session orchestrator that manages multiple concurrent Claude Cod
 | Module | Responsibility |
 |--------|---------------|
 | `src/app.rs` | Central state, key routing, focus management (Sidebar/Main/Dialog), rendering orchestration |
-| `src/session/manager.rs` | Session lifecycle (launch/kill), hook config generation, tmux session discovery |
+| `src/session/manager.rs` | Session lifecycle (launch/kill), hook config generation, finding running sessions |
 | `src/events/queue.rs` | Priority-based attention queue with debounce, fairness, and stale entry expiry |
 | `src/events/hook_listener.rs` | Unix socket listener with buffer-file recovery for crash resilience |
 | `src/events/status_mapper.rs` | Pure function mapping hook events → SessionStatus transitions |
 | `src/projects.rs` | Recent projects, path completion and names for sessions |
 | `src/legacy.rs` | Finds settings, projects and running sessions from when Harald was called Herald. The only place for the old name, apart from the hook scripts |
+| `src/tmux_leftovers.rs` | Tells the user about sessions that a version from before the background processes left running in tmux |
 | `src/config.rs` | TOML keybinding config loader (`harald.toml`) |
-| `src/input/batcher.rs` | Keystroke batching — literal keys batched and flushed after 8ms to reduce tmux spawns |
-| `src/input/tmux_keys.rs` | Key-to-tmux escape sequence mapping |
 | `src/tui/sidebar.rs` | Session list, grouped by project, with status-colored indicators |
 | `src/tui/theme.rs` | Colors, borders and key hints for the whole screen. Use these instead of picking colors |
 | `src/tui/logo.rs` | The king on the empty screen, as pixels. `docs/logo.png` is a copy for the README |
 | `src/tui/dialogs.rs` | Text fields, and the dialog to start a session in another project |
-| `src/tmux/commands.rs` | tmux CLI wrappers |
-| `src/host/server.rs` | Native backend: background process that owns one session's terminal (`harald __host <spec>`) |
+| `src/host/server.rs` | Background process that owns one session's terminal (`harald __host <spec>`) |
 | `src/host/client.rs` | Harald's connection to a host: launch, reconnect, input, kill |
 | `src/host/screen.rs` | Terminal emulation (`alacritty_terminal`), drawing, and snapshots for reconnecting clients |
 | `src/host/protocol.rs` | Host/client framing. Hosts outlive upgrades, so keep it compatible |
-| `src/input/term_keys.rs` | Key, paste and mouse wheel encoding for hosted sessions |
+| `src/input/term_keys.rs` | Key, paste and mouse wheel encoding for sessions |
 | `src/diff/` | Diff view: `load.rs` runs git, `parse.rs` parses its output, `comment.rs` turns comments on lines into a prompt, `publish.rs` commits, pushes and opens pull requests, `view.rs` holds state and draws |
 | `scripts/drive/` | Runs the real app from a script, for testing by hand and in CI |
 | `scripts/harald-hook.py` | Primary hook script (Python); `harald-hook.sh` is the bash fallback |
 
-### Session Backends
+### Session Hosts
 
-`[sessions] backend` in `harald.toml`, or `HARALD_BACKEND`, chooses what runs new sessions: `tmux` (default) or `native`. Existing sessions of either kind are always discovered.
-
-With `native`, each session has a host process that owns the PTY and keeps its own copy of the screen. It forwards raw output, and Harald parses it locally. A client gets a snapshot when it connects, and one that falls behind is dropped and resynchronizes the same way. Host files live in `~/.harald/run` (`HARALD_STATE_DIR` overrides it), not the runtime directory, because macOS clears old files from `$TMPDIR`.
+Each session has a host process that owns the PTY and keeps its own copy of the screen, so sessions survive Harald. It forwards raw output, and Harald parses it locally. A client gets a snapshot when it connects, and one that falls behind is dropped and resynchronizes the same way. Host files live in `~/.harald/run` (`HARALD_STATE_DIR` overrides it), not the runtime directory, because macOS clears old files from `$TMPDIR`.
 
 ### SessionStatus State Machine
 
@@ -105,7 +101,7 @@ Any → Error (on unrecoverable failure)
 `App` uses a `Focus` enum (`Sidebar | MainArea | Dialog | Diff`) to route all keyboard input:
 
 - **Sidebar** — session navigation (j/k/Enter), new session (Ctrl+T, or Ctrl+N to choose where), kill (Ctrl+W), dismiss (d), view changes (v), quit (Ctrl+Q)
-- **MainArea** — all keys forwarded to tmux pane except `Ctrl+G` (return to sidebar), `Ctrl+T` or `Ctrl+\` (new session), and the keys that switch sessions (`Alt+}`, `Alt+{`, `Ctrl+PageDown`/`PageUp`, `Alt+1` to `9`)
+- **MainArea** — all keys forwarded to the session except `Ctrl+G` (return to sidebar), `Ctrl+T` or `Ctrl+\` (new session), and the keys that switch sessions (`Alt+}`, `Alt+{`, `Ctrl+PageDown`/`PageUp`, `Alt+1` to `9`)
 - **Dialog** — text field editing with Tab for field cycling and path completion
 - **Diff** — view of a session's changes, drawn over the main area. Comments on lines can be put in the session's prompt
 
@@ -119,7 +115,7 @@ Directory and files are created with restrictive permissions (0700/0600) and own
 
 ### Patterns
 
-- **Async:** Tokio multi-threaded runtime. tmux commands use `spawn_blocking`. Event loop uses `tokio::select!`.
+- **Async:** Tokio multi-threaded runtime. Blocking work uses `spawn_blocking`. Event loop uses `tokio::select!`.
 - **Error handling:** `anyhow::Result<T>` with `.context()` chaining throughout.
 - **UI:** Stateless immediate-mode rendering with ratatui. No retained widget state.
 - **State machine:** `SessionStatus` enum drives session lifecycle and auto-switch behavior (3s idle threshold).
@@ -127,11 +123,11 @@ Directory and files are created with restrictive permissions (0700/0600) and own
 
 ### Logging
 
-Structured logs (via `tracing`) write to `~/.local/share/harald/logs/`. Useful for debugging hook event flow and tmux interactions.
+Structured logs (via `tracing`) write to `~/.local/share/harald/logs/`. Useful for debugging hook event flow and sessions.
 
 ### Design Docs
 
-Architectural context and decision records live in `docs/` (problem statement, full spec, design approaches).
+Architectural context and decision records live in `docs/` (problem statement, full spec, design approaches). They describe the first version, which ran sessions in tmux.
 
 ## Git Commits
 

@@ -1,29 +1,22 @@
 use crate::host::screen::Screen;
-use ansi_to_tui::IntoText;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Paragraph, Widget};
+use ratatui::widgets::{Block, Widget};
 
 use super::{logo, theme};
 
-/// Main area widget that renders captured pane content with colors.
+/// Main area while there is no session to show.
 pub struct MainArea {
-    captured_content: Option<String>,
     title: Line<'static>,
-    scroll_offset: u16,
     focused: bool,
     covered: bool,
     new_session_key: String,
 }
 
 impl MainArea {
-    pub fn new(
-        captured_content: Option<String>,
-        title: impl Into<Line<'static>>,
-        scroll_offset: u16,
-    ) -> Self {
-        Self { captured_content, title: title.into(), scroll_offset, focused: false, covered: false, new_session_key: "Ctrl+T".to_string() }
+    pub fn new(title: impl Into<Line<'static>>) -> Self {
+        Self { title: title.into(), focused: false, covered: false, new_session_key: "Ctrl+T".to_string() }
     }
 
     pub fn focused(mut self, focused: bool) -> Self {
@@ -60,7 +53,7 @@ pub fn inner_area(area: Rect) -> Rect {
     theme::block(false).inner(area)
 }
 
-/// Main area showing a session that Harald hosts itself.
+/// Main area showing a session.
 pub struct HostedArea<'a> {
     screen: &'a mut Screen,
     title: Line<'static>,
@@ -81,32 +74,23 @@ impl<'a> HostedArea<'a> {
 
 impl Widget for MainArea {
     fn render(self, area: Rect, buf: &mut Buffer) {
-        let block = pane_block(self.title, self.scroll_offset as usize, self.focused);
-
-        let Some(content) = self.captured_content else {
-            let inner = block.inner(area);
-            Widget::render(block, area, buf);
-            if self.covered {
-                return;
-            }
-
-            let msg = format!("Press {} to create a new session", self.new_session_key);
-            // The message goes below the logo, after an empty row.
-            let y = match logo::render(inner, 2, buf) {
-                Some(y) => y + 1,
-                None => inner.y + inner.height / 2,
-            };
-            if inner.width as usize > msg.len() && inner.height > 1 {
-                let x = inner.x + (inner.width - msg.len() as u16) / 2;
-                buf.set_string(x, y, &msg, theme::dim());
-            }
+        let block = pane_block(self.title, 0, self.focused);
+        let inner = block.inner(area);
+        Widget::render(block, area, buf);
+        if self.covered {
             return;
-        };
+        }
 
-        // Parse ANSI escape sequences into styled ratatui Text
-        let text = content.into_text().unwrap_or_default();
-        let paragraph = Paragraph::new(text).block(block);
-        Widget::render(paragraph, area, buf);
+        let msg = format!("Press {} to create a new session", self.new_session_key);
+        // The message goes below the logo, after an empty row.
+        let y = match logo::render(inner, 2, buf) {
+            Some(y) => y + 1,
+            None => inner.y + inner.height / 2,
+        };
+        if inner.width as usize > msg.len() && inner.height > 1 {
+            let x = inner.x + (inner.width - msg.len() as u16) / 2;
+            buf.set_string(x, y, &msg, theme::dim());
+        }
     }
 }
 
@@ -117,31 +101,37 @@ mod tests {
 
     #[test]
     fn main_area_empty_large() {
-        let widget = MainArea::new(None, "harald".to_string(), 0);
+        let widget = MainArea::new("harald".to_string());
         let output = render_to_string(widget, 60, 24);
         insta::assert_snapshot!(output);
     }
 
     #[test]
     fn main_area_empty_small() {
-        let widget = MainArea::new(None, "harald".to_string(), 0);
+        let widget = MainArea::new("harald".to_string());
         let output = render_to_string(widget, 40, 5);
         insta::assert_snapshot!(output);
     }
 
+    fn render_session(output: &str, scrolled: i32) -> String {
+        let area = Rect::new(0, 0, 60, 10);
+        let inner = inner_area(area);
+        let mut screen = Screen::new(inner.width, inner.height);
+        screen.feed(output.as_bytes());
+        screen.scroll(scrolled);
+        let mut buf = Buffer::empty(area);
+        HostedArea::new(&mut screen, "test-session".into(), false).render(area, &mut buf);
+        crate::tui::test_helpers::buffer_to_string(&buf)
+    }
+
     #[test]
     fn main_area_with_plain_text() {
-        let content = "hello world\nline 2\nline 3".to_string();
-        let widget = MainArea::new(Some(content), "test-session".to_string(), 0);
-        let output = render_to_string(widget, 60, 10);
-        insta::assert_snapshot!(output);
+        insta::assert_snapshot!(render_session("hello world\r\nline 2\r\nline 3", 0));
     }
 
     #[test]
     fn main_area_scroll_indicator() {
-        let content = "scrolled content".to_string();
-        let widget = MainArea::new(Some(content), "test-session".to_string(), 42);
-        let output = render_to_string(widget, 60, 10);
-        insta::assert_snapshot!(output);
+        let lines: String = (1..=60).map(|n| format!("line {n}\r\n")).collect();
+        insta::assert_snapshot!(render_session(&lines, 42));
     }
 }

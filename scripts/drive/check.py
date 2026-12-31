@@ -4,6 +4,7 @@ Each scenario gets a Harald of its own, so they run at the same time. Add one by
 writing a function below that takes a Drive, and listing it in SCENARIOS.
 """
 
+import os
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -141,6 +142,29 @@ def crash(d):
     d.wait("Sessions (0)")
 
 
+def leftovers(d):
+    """Harald points to sessions that an older version left in tmux"""
+    d.crash()
+    env = {"PATH": os.environ["PATH"], "TMUX_TMPDIR": str(d.root / "t")}
+
+    def tmux(*args):
+        subprocess.run(["tmux", *args], env=env, check=True)
+
+    tmux("-f", "/dev/null", "new-session", "-d", "-s", "herald", "-n", "fix-login", "sleep 600")
+    tmux("set", "-p", "@herald_session_id", "1234")
+    tmux("set", "-p", "@herald_working_dir", "/code/shop")
+    d.launch("Press Enter")
+    d.wait("fix-login  /code/shop")
+    d.wait("tmux attach -t herald")
+    d.picture("leftovers")
+    d.key("Enter")
+    d.wait("Sessions (0)")
+    # Once it has ended, there is nothing to say.
+    tmux("kill-session", "-t", "herald")
+    d.crash()
+    d.launch()
+
+
 def tabs(d):
     """Sessions open, switch and close with browser keys"""
     new_session(d, "talk one")
@@ -225,7 +249,7 @@ def publish(d):
           "the commit to reach the remote", screen=d.screen)
 
 
-SCENARIOS = [conversation, permission, background, attention, crash, tabs, changes, publish]
+SCENARIOS = [conversation, permission, background, attention, crash, leftovers, tabs, changes, publish]
 
 
 def git(d, *args):
@@ -249,7 +273,7 @@ def check(args):
         began = time.monotonic()
         problem = None
         try:
-            d.start(None, args.backend, args.size, args.binary)
+            d.start(None, args.size, args.binary)
             scenario(d)
         except (Failure, OSError, subprocess.SubprocessError) as error:
             problem = f"{error}\n{d.log()}"
@@ -276,5 +300,5 @@ def check(args):
     with ThreadPoolExecutor(3) as pool:
         chosen = [s for s in SCENARIOS if not args.only or s.__name__ in args.only]
         results = list(pool.map(run, chosen))
-    print(f"{sum(results)} of {len(results)} scenarios passed with the {args.backend} backend")
+    print(f"{sum(results)} of {len(results)} scenarios passed")
     return 0 if all(results) else 1

@@ -26,26 +26,6 @@ impl Borrow<str> for SessionId {
     }
 }
 
-/// Strongly-typed tmux pane identifier (e.g., "%1").
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PaneId(pub String);
-
-impl std::fmt::Display for PaneId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.0.fmt(f)
-    }
-}
-
-impl PaneId {
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-}
-
 /// Status of an AI coding session.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SessionStatus {
@@ -74,7 +54,6 @@ pub enum AttentionReason {
 pub struct Session {
     pub id: SessionId,
     pub nickname: String,
-    pub tmux_pane_id: PaneId,
     /// The user's first message. Empty if it is not known.
     pub prompt: String,
     pub working_dir: PathBuf,
@@ -103,7 +82,6 @@ impl Session {
         Self {
             id,
             nickname,
-            tmux_pane_id: PaneId(String::new()),
             prompt,
             working_dir,
             provider_id,

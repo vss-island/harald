@@ -10,7 +10,7 @@ Harald shows errors in the status bar at the bottom. The log has more: open `lat
 | Logs | `harald/logs/` in the data folder |
 | Recent projects | `harald/projects.json` in the data folder |
 | Settings for Claude Code, sockets and waiting events | `$XDG_RUNTIME_DIR/harald/`. If that variable isn't set, as on macOS, `harald-<uid>/` in the system's temporary folder (`$TMPDIR`, or `/tmp`) |
-| Sessions [without tmux](native.md) | `~/.harald/run/`, or the folder in `HARALD_STATE_DIR`. The files hold each session's name and first message |
+| Running sessions | `~/.harald/run/`, or the folder in `HARALD_STATE_DIR`. The files hold each session's name and first message |
 
 The data folder is `~/Library/Application Support` on macOS. On Linux it is `$XDG_DATA_HOME`, or `~/.local/share` if that isn't set.
 
@@ -26,13 +26,9 @@ You [dismissed it](sessions.md#dismiss-an-alert) with `d`. It still works, and s
 
 It refuses to push to the remote's main branch, and it needs a remote called `origin`. Start a session in a [new worktree](sessions.md#keep-sessions-apart-with-worktrees) to get a branch of its own.
 
-## Some keys do nothing in a session
+## Harald says that sessions are still running in tmux
 
-In tmux, Harald doesn't pass on `Home`, `End`, `Delete` or the function keys, and it leaves out `Alt`. [Without tmux](native.md) they work.
-
-## A session doesn't fill the window
-
-Harald doesn't fit sessions in tmux to the size of your window. Sessions [without tmux](native.md) fill it.
+Early versions ran sessions in tmux, and Harald can no longer show those. They haven't stopped. Open them with the command that Harald prints, finish what they were doing and end Claude Code there. The message goes away when none is left. A session's worktree stays until you remove it with `git worktree remove`.
 
 ## The keys for the next and previous session do nothing
 

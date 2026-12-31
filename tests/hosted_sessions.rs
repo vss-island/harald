@@ -52,7 +52,6 @@ impl Harald {
         // Neither the usual one nor the one Harald uses for its own files.
         cmd.umask(Some(0o027));
         cmd.env("TERM", "xterm-256color");
-        cmd.env("HARALD_BACKEND", "native");
         cmd.env("HARALD_STATE_DIR", home.join("s"));
         cmd.env("XDG_RUNTIME_DIR", home.join("r"));
         cmd.env("XDG_DATA_HOME", home.join("d"));

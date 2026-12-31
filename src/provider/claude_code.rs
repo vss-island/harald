@@ -31,11 +31,6 @@ impl Provider for ClaudeCodeProvider {
     fn launch_command(&self, ctx: &HookSetupContext) -> LaunchCommand {
         let settings = settings_path(ctx).display().to_string();
         LaunchCommand {
-            command: format!(
-                "cd {} && claude --settings {}",
-                shell_escape(ctx.working_dir.display().to_string()),
-                shell_escape(settings.clone()),
-            ),
             program: "claude".to_string(),
             args: vec!["--settings".to_string(), settings],
         }
@@ -216,11 +211,10 @@ mod tests {
     }
 
     #[test]
-    fn launch_command_format() {
+    fn launch_command_names_the_settings_file() {
         let id = SessionId("s".into());
         let ctx = test_context(Path::new("/run"), Path::new("/it's here"), &id);
         let cmd = ClaudeCodeProvider.launch_command(&ctx);
-        assert_eq!(cmd.command, r"cd '/it'\''s here' && claude --settings '/run/s.settings'");
         assert_eq!(cmd.program, "claude");
         assert_eq!(cmd.args, ["--settings", "/run/s.settings"]);
     }
