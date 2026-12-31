@@ -20,7 +20,7 @@ This puts `herald` in the folder where Cargo installs programs, usually `~/.carg
 herald
 ```
 
-In a folder without a Git repository, Herald opens the last project you used. Press `N` there to choose the folder.
+In a folder without a Git repository, Herald opens the last project you used. Press `N` there, choose the folder and press Enter. That starts your first session, so go on with step 2 below.
 
 ## Your first session
 
