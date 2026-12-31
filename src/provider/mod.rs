@@ -17,10 +17,7 @@ pub struct HookSetupContext<'a> {
 
 /// Result of generating a launch command for a session.
 pub struct LaunchCommand {
-    /// The shell command string to send to the tmux pane.
-    pub command: String,
-    /// Program and arguments for a session Harald hosts itself. Run directly,
-    /// without a shell.
+    /// Run directly, without a shell.
     pub program: String,
     pub args: Vec<String>,
 }

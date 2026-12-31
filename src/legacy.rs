@@ -11,9 +11,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-use crate::tmux::commands;
-
-/// The old name, in folders, tmux and git.
+/// The old name, in folders and git.
 pub const NAME: &str = "herald";
 pub const HOOK_SCRIPT: &str = "herald-hook.py";
 /// Marks hooks that the old version wrote.
@@ -125,44 +123,6 @@ fn try_move_folder(old: &Path, new: &Path, restore: bool) -> Result<bool> {
     Ok(true)
 }
 
-/// Take over the sessions in the old tmux session, if there are any.
-pub async fn move_tmux_sessions(new: &str, options: &[&str]) -> Result<()> {
-    let old = format!("={NAME}:");
-    if !commands::has_session(&old).await? {
-        return Ok(());
-    }
-    let old_option = |new: &str| new.replacen("@harald", "@herald", 1);
-    let mut format = String::from("#{pane_id}\t#{window_id}");
-    for option in options {
-        format.push_str(&format!("\t#{{{}}}", old_option(option)));
-    }
-    let mut windows = Vec::new();
-    for line in commands::list_panes(&old, &format).await? {
-        let mut fields = line.split('\t');
-        let (Some(pane), Some(window)) = (fields.next(), fields.next()) else { continue };
-        let values: Vec<&str> = fields.collect();
-        // The first option is the session's id. Without it, the pane is not ours.
-        if values.first().is_none_or(|id| id.is_empty()) {
-            continue;
-        }
-        for (option, value) in options.iter().zip(values) {
-            commands::set_pane_option(pane, option, value).await?;
-        }
-        windows.push(window.to_string());
-    }
-    if windows.is_empty() {
-        return Ok(());
-    }
-    if !commands::has_session(&format!("={new}:")).await? {
-        return commands::rename_session(&old, new).await;
-    }
-    windows.dedup();
-    for window in windows {
-        commands::move_window(&window, &format!("={new}:")).await?;
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,14 +130,14 @@ mod tests {
     #[test]
     fn new_variables_win_over_old_ones() {
         let env = |set: &'static [(&str, &str)]| {
-            env_from("BACKEND", |key| {
+            env_from("STATE_DIR", |key| {
                 set.iter().find(|(k, _)| *k == key).map(|(_, v)| OsString::from(v))
             })
         };
         assert_eq!(env(&[]), None);
-        assert_eq!(env(&[("HERALD_BACKEND", "native")]), Some("native".into()));
-        assert_eq!(env(&[("HERALD_BACKEND", "a"), ("HARALD_BACKEND", "b")]), Some("b".into()));
-        assert_eq!(env(&[("HERALD_BACKEND", "a"), ("HARALD_BACKEND", "")]), Some("a".into()));
+        assert_eq!(env(&[("HERALD_STATE_DIR", "/run")]), Some("/run".into()));
+        assert_eq!(env(&[("HERALD_STATE_DIR", "a"), ("HARALD_STATE_DIR", "b")]), Some("b".into()));
+        assert_eq!(env(&[("HERALD_STATE_DIR", "a"), ("HARALD_STATE_DIR", "")]), Some("a".into()));
     }
 
     #[test]

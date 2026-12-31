@@ -54,5 +54,3 @@ Sessions in the same folder edit the same files. With **New worktree**, a sessio
 ## Quit and come back
 
 Sessions go on when Harald quits or crashes. Start `harald` again and it finds them, and catches up on what happened in the meantime. Restarting the computer ends all sessions, but their worktrees stay.
-
-Sessions in tmux can also be opened without Harald, with `tmux attach -t harald`.

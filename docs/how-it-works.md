@@ -2,7 +2,7 @@
 
 Harald combines two mechanisms with a queue:
 
-1. **tmux** handles terminal emulation and process lifecycle. Each Claude Code session runs in its own tmux window, and Harald reads the visible one with `tmux capture-pane`. With the native backend, a background Harald process per session does this job and streams output to Harald over a Unix socket.
+1. **A background process for each session** runs Claude Code in a terminal of its own and streams its output to Harald over a Unix socket. It is a small copy of Harald without a screen.
 
 2. **Claude Code hooks** provide structured events. Harald registers hook scripts that fire on permission requests, tool errors, completions, and other lifecycle events. Events are delivered over Unix domain sockets.
 
@@ -21,8 +21,8 @@ Harald only changes the session on screen when you are idle, as described in [Wh
 
 ## When Harald stops
 
-Sessions don't run inside Harald, so they go on when it quits or crashes. Events that arrive in the meantime are written to a file, and Harald reads them when it starts again.
+The background processes go on when Harald quits or crashes, and so do the sessions in them. They end when the computer restarts; Harald then lists the sessions as stopped and keeps their worktrees. Events that arrive in the meantime are written to a file, and Harald reads them when it starts again.
 
 ## More about the design
 
-[Why Harald exists](problem-statement.md), [the full specification](spec.md) and [the approaches that were considered](design-approaches.md) are in the repository.
+[Why Harald exists](problem-statement.md), [the full specification](spec.md) and [the approaches that were considered](design-approaches.md) are in the repository. They describe the first version, which ran sessions in tmux.

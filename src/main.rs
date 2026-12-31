@@ -8,7 +8,7 @@ mod legacy;
 mod projects;
 mod provider;
 mod session;
-mod tmux;
+mod tmux_leftovers;
 mod tui;
 mod worktree;
 
@@ -38,7 +38,7 @@ enum AppEvent {
     Paste(String),
     /// The terminal changed size.
     Resize,
-    /// A session Harald hosts itself has new output or has ended.
+    /// A session has new output or has ended.
     Session(session::model::SessionId),
     /// A session's changes were loaded for the diff view.
     Diff {
@@ -281,6 +281,12 @@ async fn run_tui() -> Result<()> {
     }
 
     eprintln!("harald: log file at {}", log_path.display());
+    if let Some(notice) = tmux_leftovers::notice() {
+        tracing::info!("sessions of an older version are still running in tmux");
+        print!("\n{notice}\nPress Enter to start Harald, or Ctrl+C to leave. ");
+        io::Write::flush(&mut io::stdout())?;
+        io::stdin().read_line(&mut String::new())?;
+    }
 
     // A panic would otherwise leave the terminal unusable and hide its message.
     // Panics on other threads do not end Harald, so they leave the screen alone.
@@ -302,7 +308,7 @@ async fn run_tui() -> Result<()> {
 
     let size = terminal.size()?;
     let config_path = legacy::settings_file(&std::env::current_dir().unwrap_or_default());
-    let (keybindings, providers_config, sessions_config) = config::load_config(&config_path);
+    let (keybindings, providers_config) = config::load_config(&config_path);
 
     let mut registry = ProviderRegistry::new();
     registry.register(Box::new(ClaudeCodeProvider));
@@ -313,20 +319,13 @@ async fn run_tui() -> Result<()> {
     }
     let registry = Arc::new(registry);
 
-    let mut app = App::new(rt_dir.clone(), size.height, keybindings, registry);
+    let mut app = App::new(rt_dir.clone(), keybindings, registry);
 
     let (final_tx, final_rx) = mpsc::unbounded_channel::<AppEvent>();
-    let backend = sessions_config
-        .backend
-        .with_override(legacy::env("BACKEND").and_then(|v| v.into_string().ok()).as_deref());
-    tracing::info!(?backend, "session backend");
     let session_tx = final_tx.clone();
-    app.session_manager.configure(
-        backend,
-        Arc::new(move |id| {
-            let _ = session_tx.send(AppEvent::Session(id));
-        }),
-    );
+    app.session_manager.on_update(Arc::new(move |id| {
+        let _ = session_tx.send(AppEvent::Session(id));
+    }));
     if let Some(dir) = dirs::data_dir() {
         let file = dir.join("harald").join("projects.json");
         legacy::copy_projects(&dir, &file);
@@ -334,36 +333,10 @@ async fn run_tui() -> Result<()> {
     }
     app.set_terminal_size(Rect::new(0, 0, size.width, size.height));
 
-    // Reconnect to sessions Harald hosts itself
+    // Reconnect to running sessions
     match app.session_manager.discover_hosted().await {
         Ok(discovered) => app.active_session_id = discovered.first().cloned(),
         Err(e) => tracing::warn!("could not look for running sessions: {:#}", e),
-    }
-
-    if let Err(e) = app.session_manager.take_over_old_tmux_sessions().await {
-        tracing::warn!("could not take over sessions from Herald: {:#}", e);
-    }
-
-    // Try to discover existing tmux sessions, whichever backend is chosen, so
-    // that changing it does not hide them
-    let tmux_ready = match backend {
-        config::BackendKind::Tmux => app.session_manager.ensure_tmux_session().await,
-        config::BackendKind::Native => Ok(()),
-    };
-    match tmux_ready {
-        Ok(()) => {
-            if let Ok(discovered) = app.session_manager.discover_existing().await {
-                for sid in &discovered {
-                    tracing::info!(session_id = %sid, "discovered existing session");
-                }
-                if !discovered.is_empty() && app.active_session_id.is_none() {
-                    app.active_session_id = Some(discovered[0].clone());
-                }
-            }
-        }
-        Err(e) => {
-            tracing::warn!("tmux not available: {}", e);
-        }
     }
 
     app.select_active_session();
@@ -404,9 +377,7 @@ async fn run_loop(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     app: &mut App,
 ) -> Result<()> {
-    // tmux panes have to be polled. Hosted sessions report their own changes,
-    // so they only need a slow tick for the session ages.
-    const TMUX_TICK: std::time::Duration = std::time::Duration::from_millis(150);
+    // Sessions report their own changes. This is for the session ages.
     const IDLE_TICK: std::time::Duration = std::time::Duration::from_secs(1);
     // Output that arrives faster than this is drawn together.
     const MIN_FRAME: std::time::Duration = std::time::Duration::from_millis(8);
@@ -424,9 +395,6 @@ async fn run_loop(
     loop {
         let now = std::time::Instant::now();
         if draw_at.is_some_and(|at| at <= now) {
-            // Always refresh the active tmux pane content before rendering
-            app.refresh_active_terminal().await;
-
             // Render
             terminal.draw(|frame| {
                 app.set_terminal_size(frame.area());
@@ -457,17 +425,7 @@ async fn run_loop(
             break;
         }
 
-        // Compute batch flush delay before entering select
-        let batch_delay = app
-            .key_batcher
-            .flush_deadline()
-            .map(|d| d.saturating_duration_since(std::time::Instant::now()))
-            .unwrap_or(std::time::Duration::from_secs(86400));
-        let has_batch = !app.key_batcher.is_empty();
-        let tick = match app.active_session_id {
-            Some(_) if app.active_hosted().is_none() => TMUX_TICK,
-            _ => logo_tick.map_or(IDLE_TICK, |tick| IDLE_TICK.min(tick)),
-        };
+        let tick = logo_tick.map_or(IDLE_TICK, |tick| IDLE_TICK.min(tick));
         let next_draw = draw_at.unwrap_or(last_draw + tick);
         let mut redraw = true;
 
@@ -499,9 +457,6 @@ async fn run_loop(
                     }
                     None => break,
                 }
-            }
-            _ = tokio::time::sleep(batch_delay), if has_batch => {
-                app.flush_key_batch();
             }
             _ = tokio::time::sleep_until(next_draw.into()) => {
                 draw_at = Some(next_draw);

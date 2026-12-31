@@ -1,14 +1,14 @@
 ---
 source: src/tui/main_area.rs
-expression: output
+expression: "render_session(&lines, 42)"
 ---
 ╭ test-session ────────────────────────────────────────────╮
-│scrolled content                                          │
-│                                                          │
-│                                                          │
-│                                                          │
-│                                                          │
-│                                                          │
-│                                                          │
-│                                                          │
+│line 12                                                   │
+│line 13                                                   │
+│line 14                                                   │
+│line 15                                                   │
+│line 16                                                   │
+│line 17                                                   │
+│line 18                                                   │
+│line 19                                                   │
 ╰────────────────────────────────────────────── ↑ 42 lines ╯

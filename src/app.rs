@@ -18,10 +18,8 @@ use crate::diff::publish;
 use crate::diff::view::{DiffView, Move};
 use crate::events::queue::AttentionQueue;
 use crate::events::types::{HookEvent, HookEventName};
-use crate::input::batcher::KeyBatcher;
 use crate::host::client::{HostClient, LinkState};
 use crate::input::term_keys;
-use crate::input::tmux_keys::{self, TmuxKey};
 use crate::projects::{self, resolve_dir, Projects};
 use crate::provider::registry::ProviderRegistry;
 use crate::session::manager::SessionManager;
@@ -185,8 +183,6 @@ pub struct App {
     pub last_keypress: Instant,
     pub should_quit: bool,
     pub runtime_dir: PathBuf,
-    /// Raw captured pane content for the active session (rendered directly)
-    pub captured_content: Option<String>,
     /// Session ID pending kill (processed async in the event loop)
     pub pending_kill: Option<SessionId>,
     /// A session to kill once the user confirms it.
@@ -204,13 +200,7 @@ pub struct App {
     pub event_tx: Option<mpsc::UnboundedSender<crate::AppEvent>>,
     /// Receiver end — moved into the run_loop
     pub event_rx: mpsc::UnboundedReceiver<crate::AppEvent>,
-    /// Batches literal keystrokes to reduce tmux process spawns.
-    pub key_batcher: KeyBatcher,
-    /// The last input sent to tmux. The next one waits for it.
-    tmux_input: Option<tokio::task::JoinHandle<()>>,
     pub keybindings: KeyBindings,
-    /// Lines scrolled back from the bottom (0 = live view)
-    pub scroll_offset: u16,
     /// Where the active session is drawn, without its border.
     pane_area: Rect,
     /// The whole terminal.
@@ -223,14 +213,13 @@ pub struct App {
 impl App {
     pub fn new(
         runtime_dir: PathBuf,
-        terminal_rows: u16,
         keybindings: KeyBindings,
         registry: Arc<ProviderRegistry>,
     ) -> Self {
         // Create a dummy channel — main() will replace event_tx
         let (_tx, rx) = mpsc::unbounded_channel();
         Self {
-            session_manager: SessionManager::new(runtime_dir.clone(), terminal_rows, registry),
+            session_manager: SessionManager::new(runtime_dir.clone(), registry),
             attention_queue: AttentionQueue::new(),
             active_session_id: None,
             focus: Focus::Sidebar,
@@ -250,16 +239,12 @@ impl App {
             last_keypress: Instant::now(),
             should_quit: false,
             runtime_dir,
-            captured_content: None,
             pending_kill: None,
             confirming_kill: None,
             error: None,
             event_tx: None,
             event_rx: rx,
-            key_batcher: KeyBatcher::new(),
-            tmux_input: None,
             keybindings,
-            scroll_offset: 0,
             pane_area: Rect::default(),
             screen_area: Rect::default(),
             mouse_held: false,
@@ -333,7 +318,7 @@ impl App {
         }
     }
 
-    /// The active session, if Harald hosts it itself rather than tmux.
+    /// The connection to the active session's background process.
     pub fn active_hosted(&self) -> Option<&HostClient> {
         self.session_manager.hosted(self.active_session_id.as_ref()?)
     }
@@ -358,7 +343,7 @@ impl App {
         self.session_manager.set_pane_size(self.pane_area.width, self.pane_area.height);
     }
 
-    /// A hosted session has new output or has ended.
+    /// A session has new output or has ended.
     ///
     /// Returns whether the screen needs drawing.
     pub fn handle_session_update(&mut self, id: &SessionId) -> bool {
@@ -385,8 +370,6 @@ impl App {
     fn scroll(&mut self, lines: i16) {
         if let Some(client) = self.active_hosted() {
             client.screen().scroll(lines as i32);
-        } else {
-            self.scroll_offset = self.scroll_offset.saturating_add_signed(lines);
         }
     }
 
@@ -436,7 +419,6 @@ impl App {
                 }
             }
             Focus::MainArea => {
-                self.scroll_offset = 0;
                 if let Some(client) = self.active_hosted() {
                     let bracketed = {
                         let mut screen = client.screen();
@@ -444,19 +426,6 @@ impl App {
                         screen.bracketed_paste()
                     };
                     client.send_input(term_keys::encode_paste(text, bracketed));
-                    return;
-                }
-                self.flush_key_batch();
-                let pane = self
-                    .active_session_id
-                    .as_ref()
-                    .and_then(|id| self.session_manager.get(id))
-                    .map(|s| s.tmux_pane_id.0.clone());
-                if let Some(pane) = pane {
-                    let text = text.replace("\r\n", "\n");
-                    self.send_to_tmux(async move {
-                        crate::tmux::commands::paste(&pane, &text).await
-                    });
                 }
             }
         }
@@ -464,7 +433,8 @@ impl App {
 
     /// Handle a keyboard event.
     ///
-    /// When main area is focused, ALL keys go to the tmux pane (except Esc).
+    /// When main area is focused, keys go to the session, except the few that
+    /// Harald uses itself.
     /// When sidebar is focused, keys control harald (n/x/q/j/k/Enter/etc).
     /// Ctrl-C only quits harald from the sidebar — in the main area it goes to Claude.
     pub async fn handle_key(&mut self, key: KeyEvent) {
@@ -483,7 +453,7 @@ impl App {
         }
 
         match self.focus {
-            Focus::MainArea => self.handle_main_area_key(key).await,
+            Focus::MainArea => self.handle_main_area_key(key),
             Focus::Dialog => self.handle_dialog_key(key),
             Focus::Diff => self.handle_diff_key(key),
             Focus::Sidebar => self.handle_sidebar_key(key),
@@ -577,7 +547,6 @@ impl App {
             }
         };
         if let Some(id) = ids.get(index).cloned() {
-            self.flush_key_batch();
             if self.focus != Focus::MainArea || self.active_session_id.as_ref() != Some(&id) {
                 self.open_session(id);
             }
@@ -590,8 +559,6 @@ impl App {
         self.active_session_id = Some(id);
         self.select_active_session();
         self.use_selected_project();
-        self.captured_content = None;
-        self.scroll_offset = 0;
         self.focus = Focus::MainArea;
     }
 
@@ -827,7 +794,6 @@ impl App {
         let id = view.session_id.clone();
         self.close_diff();
         self.active_session_id = Some(id);
-        self.scroll_offset = 0;
         self.focus = Focus::MainArea;
     }
 
@@ -839,10 +805,10 @@ impl App {
 
     /// Put the comments in the prompt of the session on screen, for the user to
     /// look over and submit.
-    async fn insert_comments(&mut self) {
+    fn insert_comments(&mut self) {
         let Some(id) = self.active_session_id.clone() else { return };
         let prompt = comment::to_prompt(self.waiting_comments());
-        match self.insert_prompt(&id, &prompt).await {
+        match self.insert_prompt(&id, &prompt) {
             Ok(()) => {
                 self.unsent_comments.remove(&id);
             }
@@ -851,28 +817,19 @@ impl App {
     }
 
     /// Paste text into a session without submitting it.
-    async fn insert_prompt(&mut self, id: &SessionId, text: &str) -> anyhow::Result<()> {
+    fn insert_prompt(&mut self, id: &SessionId, text: &str) -> anyhow::Result<()> {
         if self.has_ended(id) {
             anyhow::bail!("the session has ended");
         }
-        if let Some(client) = self.session_manager.hosted(id) {
-            let mut screen = client.screen();
-            // Without this mode, each line break would submit what came before.
-            if !screen.bracketed_paste() {
-                anyhow::bail!("the session is not ready");
-            }
-            screen.scroll_to_bottom();
-            client.send_input(term_keys::encode_paste(text, true));
-            return Ok(());
+        let client = self.session_manager.hosted(id).context("the session is gone")?;
+        let mut screen = client.screen();
+        // Without this mode, each line break would submit what came before.
+        if !screen.bracketed_paste() {
+            anyhow::bail!("the session is not ready");
         }
-        let session = self.session_manager.get(id).context("the session is gone")?;
-        let pane = session.tmux_pane_id.0.clone();
-        self.flush_key_batch();
-        if let Some(earlier) = self.tmux_input.take() {
-            let _ = earlier.await;
-        }
-        self.scroll_offset = 0;
-        crate::tmux::commands::paste_prompt(&pane, text).await
+        screen.scroll_to_bottom();
+        client.send_input(term_keys::encode_paste(text, true));
+        Ok(())
     }
 
     /// Ask how to publish the changes on screen.
@@ -1051,7 +1008,6 @@ impl App {
             match self.with_sidebar(|sidebar_widget| sidebar_widget.target_at(sidebar, at)) {
                 Some(SidebarTarget::Session(index)) => {
                     if let Some(id) = self.session_ids().get(index).cloned() {
-                        self.flush_key_batch();
                         self.leave_diff();
                         self.open_session(id);
                     }
@@ -1059,14 +1015,12 @@ impl App {
                 Some(SidebarTarget::Group(index)) => {
                     if let Some((project, _)) = self.projects_with_sessions().into_iter().nth(index)
                     {
-                        self.flush_key_batch();
                         self.leave_diff();
                         self.project = project;
                         self.new_session();
                     }
                 }
                 Some(SidebarTarget::Button) => {
-                    self.flush_key_batch();
                     self.leave_diff();
                     self.open_new_session_dialog();
                 }
@@ -1078,7 +1032,6 @@ impl App {
                 .and_then(|index| self.hints().get(index).map(|(_, action)| *action));
             match action {
                 Some(HintAction::Sidebar(key)) => {
-                    self.flush_key_batch();
                     if self.focus == Focus::MainArea {
                         // The user means the session they are looking at.
                         self.select_active_session();
@@ -1086,7 +1039,7 @@ impl App {
                     self.handle_sidebar_key(key);
                 }
                 Some(HintAction::MainArea(key)) if self.focus == Focus::MainArea => {
-                    self.handle_main_area_key(key).await;
+                    self.handle_main_area_key(key);
                 }
                 Some(HintAction::Diff(key)) => {
                     // Not a key for the comment being written.
@@ -1202,16 +1155,15 @@ impl App {
         self.scroll(if up { 3 } else { -3 });
     }
 
-    async fn handle_main_area_key(&mut self, key: KeyEvent) {
+    fn handle_main_area_key(&mut self, key: KeyEvent) {
         // Configurable key returns to sidebar (default: Ctrl+G)
         if !self.waiting_comments().is_empty()
             && config::key_matches(&key, &self.keybindings.main_area.insert_comments)
         {
-            self.insert_comments().await;
+            self.insert_comments();
             return;
         }
         if config::key_matches(&key, &self.keybindings.main_area.return_to_sidebar) {
-            self.flush_key_batch();
             self.focus = Focus::Sidebar;
             return;
         }
@@ -1222,7 +1174,6 @@ impl App {
             if last.is_some_and(|last| now - last < TYPING_PAUSE) {
                 return;
             }
-            self.flush_key_batch();
             // The session on screen may not be the one selected in the sidebar.
             // If its folder is gone, starting there fails, and says so.
             self.select_active_session();
@@ -1250,11 +1201,7 @@ impl App {
             return;
         }
 
-        // Any other key resets scroll to live view
-        if self.scroll_offset > 0 {
-            self.scroll_offset = 0;
-        }
-
+        // Any other key goes to the session, and shows the latest output.
         if let Some(client) = self.active_hosted() {
             let app_cursor = {
                 let mut screen = client.screen();
@@ -1264,67 +1211,7 @@ impl App {
             if let Some(bytes) = term_keys::encode_key(key, app_cursor) {
                 client.send_input(bytes);
             }
-            return;
         }
-
-        // Forward all keys to the active tmux pane (including Esc)
-        if let Some(ref session_id) = self.active_session_id {
-            if let Some(session) = self.session_manager.get(session_id) {
-                let pane_str = session.tmux_pane_id.0.clone();
-                match tmux_keys::map_key(key) {
-                    TmuxKey::Special(k) => {
-                        // Flush pending literals before sending a special key
-                        self.flush_key_batch();
-                        self.send_to_tmux(async move {
-                            crate::tmux::commands::send_special_key(&pane_str, &k).await
-                        });
-                    }
-                    TmuxKey::Literal(s) if s.len() == 1 => {
-                        // Single char — batch it
-                        if let Some(stale) =
-                            self.key_batcher.push_literal(&pane_str, &s)
-                        {
-                            self.send_to_tmux(async move {
-                                crate::tmux::commands::send_keys_literal(
-                                    &stale.pane_id, &stale.text,
-                                )
-                                .await
-                            });
-                        }
-                    }
-                    TmuxKey::Literal(s) => {
-                        // Multi-char literal (e.g. "C-c") — flush batch, send individually
-                        self.flush_key_batch();
-                        self.send_to_tmux(async move {
-                            crate::tmux::commands::send_keys_literal(&pane_str, &s).await
-                        });
-                    }
-                    TmuxKey::Ignored => {}
-                }
-            }
-        }
-    }
-
-    /// Flush any pending batched keystrokes to tmux.
-    pub fn flush_key_batch(&mut self) {
-        if let Some(batch) = self.key_batcher.take() {
-            self.send_to_tmux(async move {
-                crate::tmux::commands::send_keys_literal(&batch.pane_id, &batch.text).await
-            });
-        }
-    }
-
-    /// Run a tmux command after the ones before it, so input stays in order.
-    fn send_to_tmux(&mut self, send: impl std::future::Future<Output = anyhow::Result<()>> + Send + 'static) {
-        let earlier = self.tmux_input.take();
-        self.tmux_input = Some(tokio::spawn(async move {
-            if let Some(earlier) = earlier {
-                let _ = earlier.await;
-            }
-            if let Err(e) = send.await {
-                tracing::warn!("input did not reach tmux: {e:#}");
-            }
-        }));
     }
 
     fn handle_dialog_key(&mut self, key: KeyEvent) {
@@ -1376,7 +1263,7 @@ impl App {
             return;
         };
         tracing::info!(session_id = %id, "killing session");
-        // Transition state before killing tmux pane
+        // Transition state before killing the session
         let old_status = self.session_manager.get(&id).map(|s| s.status.clone());
         if let Some(session) = self.session_manager.get_mut(&id) {
             if let Some(new_status) = state_machine::transition(
@@ -1400,8 +1287,6 @@ impl App {
         // Fix active session and sidebar index
         if self.active_session_id.as_ref() == Some(&id) {
             self.active_session_id = self.session_ids().first().cloned();
-            self.captured_content = None;
-            self.scroll_offset = 0;
         }
         let count = self.session_manager.session_count();
         if count > 0 {
@@ -1436,41 +1321,6 @@ impl App {
         }
         // Check if any drained events should trigger auto-switch
         self.try_auto_switch();
-    }
-
-    /// Refresh the active session's pane content from tmux capture-pane.
-    pub async fn refresh_active_terminal(&mut self) {
-        if self.focus == Focus::Dialog {
-            return;
-        }
-
-        let Some(ref session_id) = self.active_session_id else {
-            self.captured_content = None;
-            return;
-        };
-        let pane_id = match self.session_manager.get(session_id) {
-            Some(s) if !s.tmux_pane_id.is_empty() => s.tmux_pane_id.clone(),
-            _ => {
-                self.captured_content = None;
-                return;
-            }
-        };
-
-        let visible_height = self.session_manager.terminal_rows().saturating_sub(4);
-        match crate::tmux::commands::capture_pane_scrolled(
-            pane_id.as_str(),
-            self.scroll_offset,
-            visible_height,
-        )
-        .await
-        {
-            Ok(content) => {
-                self.captured_content = if content.is_empty() { None } else { Some(content) };
-            }
-            Err(e) => {
-                tracing::warn!(pane_id = %pane_id, "capture-pane failed: {}", e);
-            }
-        }
     }
 
     /// Auto-switch to a session that needs attention.
@@ -1564,7 +1414,7 @@ impl App {
 
         self.with_sidebar(|widget| Widget::render(widget, sidebar, buf));
 
-        // Render main area with raw captured content
+        // Render main area
         let harald = || Line::from(theme::title("harald"));
         let title = if let Some(ref id) = self.active_session_id {
             self.session_manager
@@ -1601,7 +1451,7 @@ impl App {
         } else {
             // Spelled out, for those who don't know what ^ means.
             let new_key = config::format_key(&self.keybindings.sidebar.new_session[0]);
-            let main = MainArea::new(self.captured_content.clone(), title, self.scroll_offset)
+            let main = MainArea::new(title)
                 .focused(focused)
                 .covered(self.dialog.visible)
                 .shown_for(self.logo_since.map_or(Duration::ZERO, |since| since.elapsed()))
@@ -1795,7 +1645,6 @@ mod tests {
     fn make_app() -> App {
         let mut app = App::new(
             PathBuf::from("/tmp/harald-test"),
-            24,
             crate::config::KeyBindings::default(),
             test_registry(),
         );
@@ -1838,23 +1687,6 @@ mod tests {
         assert!(app.active_session_id.is_none());
         assert_eq!(app.focus, Focus::Sidebar);
         assert!(!app.should_quit);
-    }
-
-    #[tokio::test]
-    async fn tmux_input_stays_in_order() {
-        let mut app = make_app();
-        let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
-        // The first takes longest, and a failure does not stop the rest.
-        for (text, delay) in [("typed", 30), ("pasted", 5), ("Enter", 0)] {
-            let sent = sent.clone();
-            app.send_to_tmux(async move {
-                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
-                sent.lock().unwrap().push(text);
-                anyhow::bail!("tmux is gone")
-            });
-        }
-        app.tmux_input.take().unwrap().await.unwrap();
-        assert_eq!(*sent.lock().unwrap(), ["typed", "pasted", "Enter"]);
     }
 
     #[tokio::test]
@@ -2285,7 +2117,7 @@ mod tests {
         kb.sidebar.quit = vec![KeyEvent::new(KeyCode::Char('Q'), KeyModifiers::NONE)];
         let mut app = App::new(
             PathBuf::from("/tmp/harald-test"),
-            24, kb, test_registry(),
+            kb, test_registry(),
         );
         // Default 'q' should no longer quit
         app.handle_key(KeyEvent::from(KeyCode::Char('q'))).await;
@@ -2303,7 +2135,7 @@ mod tests {
         ];
         let mut app = App::new(
             PathBuf::from("/tmp/harald-test"),
-            24, kb, test_registry(),
+            kb, test_registry(),
         );
         app.focus = Focus::MainArea;
         // Default Ctrl+G should NOT return to sidebar
@@ -2396,93 +2228,55 @@ mod tests {
 
     // ── Scroll tests ────────────────��──────────────────────────
 
-    #[tokio::test]
-    async fn mouse_scroll_up_increments_offset() {
-        let mut app = make_app();
-        app.focus = Focus::MainArea;
-        let mouse = MouseEvent {
-            kind: MouseEventKind::ScrollUp,
-            column: 0,
-            row: 0,
-            modifiers: KeyModifiers::NONE,
-        };
-        app.handle_mouse(mouse).await;
-        assert_eq!(app.scroll_offset, 3);
-        app.handle_mouse(mouse).await;
-        assert_eq!(app.scroll_offset, 6);
-    }
-
-    #[tokio::test]
-    async fn mouse_scroll_down_decrements_offset() {
-        let mut app = make_app();
-        app.focus = Focus::MainArea;
-        app.scroll_offset = 10;
-        let mouse = MouseEvent {
-            kind: MouseEventKind::ScrollDown,
-            column: 0,
-            row: 0,
-            modifiers: KeyModifiers::NONE,
-        };
-        app.handle_mouse(mouse).await;
-        assert_eq!(app.scroll_offset, 7);
-    }
-
-    #[tokio::test]
-    async fn mouse_scroll_down_saturates_at_zero() {
-        let mut app = make_app();
-        app.focus = Focus::MainArea;
-        app.scroll_offset = 1;
-        let mouse = MouseEvent {
-            kind: MouseEventKind::ScrollDown,
-            column: 0,
-            row: 0,
-            modifiers: KeyModifiers::NONE,
-        };
-        app.handle_mouse(mouse).await;
-        assert_eq!(app.scroll_offset, 0);
-    }
-
-    #[tokio::test]
-    async fn mouse_scroll_ignored_in_sidebar() {
-        let mut app = make_app();
-        app.focus = Focus::Sidebar;
-        let mouse = MouseEvent {
-            kind: MouseEventKind::ScrollUp,
-            column: 0,
-            row: 0,
-            modifiers: KeyModifiers::NONE,
-        };
-        app.handle_mouse(mouse).await;
-        assert_eq!(app.scroll_offset, 0);
-    }
-
-    #[tokio::test]
-    async fn typing_resets_scroll_offset() {
+    /// An app showing a session with some output above the screen.
+    fn app_with_output() -> App {
         let mut app = make_app();
         add_fake_session(&mut app, "s1");
+        let paths = crate::host::spec::HostPaths::new(std::path::Path::new("/nonexistent"), "s1");
+        let client = HostClient::lost(&paths, &"line\r\n".repeat(100));
+        app.session_manager.insert_test_client(sid("s1"), client);
         app.active_session_id = Some(sid("s1"));
         app.focus = Focus::MainArea;
-        app.scroll_offset = 20;
-        // Any non-scroll key should reset to 0
-        app.handle_key(KeyEvent::from(KeyCode::Char('a'))).await;
-        assert_eq!(app.scroll_offset, 0);
+        app
+    }
+
+    fn scrolled(app: &App) -> usize {
+        app.active_hosted().unwrap().screen().scroll_offset()
+    }
+
+    fn wheel(kind: MouseEventKind) -> MouseEvent {
+        MouseEvent { kind, column: 0, row: 0, modifiers: KeyModifiers::NONE }
     }
 
     #[tokio::test]
-    async fn pageup_increments_scroll_offset() {
-        let mut app = make_app();
-        app.focus = Focus::MainArea;
-        app.handle_key(KeyEvent::from(KeyCode::PageUp)).await;
-        assert_eq!(app.scroll_offset, 5);
+    async fn the_wheel_scrolls_the_session() {
+        let mut app = app_with_output();
+        for expected in [3, 6] {
+            app.handle_mouse(wheel(MouseEventKind::ScrollUp)).await;
+            assert_eq!(scrolled(&app), expected);
+        }
+        // Stops at the latest output.
+        for expected in [3, 0, 0] {
+            app.handle_mouse(wheel(MouseEventKind::ScrollDown)).await;
+            assert_eq!(scrolled(&app), expected);
+        }
+        app.focus = Focus::Sidebar;
+        app.handle_mouse(wheel(MouseEventKind::ScrollUp)).await;
+        assert_eq!(scrolled(&app), 0);
     }
 
     #[tokio::test]
-    async fn pagedown_decrements_scroll_offset() {
-        let mut app = make_app();
-        app.focus = Focus::MainArea;
-        app.scroll_offset = 10;
-        app.handle_key(KeyEvent::from(KeyCode::PageDown)).await;
-        assert_eq!(app.scroll_offset, 5);
+    async fn page_keys_scroll_and_typing_shows_the_latest_output() {
+        let mut app = app_with_output();
+        for (key, expected) in [
+            (KeyCode::PageUp, 5),
+            (KeyCode::PageUp, 10),
+            (KeyCode::PageDown, 5),
+            (KeyCode::Char('a'), 0),
+        ] {
+            app.handle_key(KeyEvent::from(key)).await;
+            assert_eq!(scrolled(&app), expected);
+        }
     }
 
     // ── Diff view tests ─────────────────────────────────────────

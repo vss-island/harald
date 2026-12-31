@@ -18,7 +18,7 @@ Claude account are never touched. Claude Code is the real one, talking to a
 stand-in for the API: see fake_api.py for the messages it understands.
 
 Several can run at once with --name. Needs tmux, which only serves as the
-terminal that Harald runs in; `start --backend tmux` picks Harald's own backend.
+terminal that Harald runs in.
 """
 
 import argparse
@@ -51,7 +51,7 @@ class Drive:
 
     # ── Starting and stopping ───────────────────────────────────────
 
-    def start(self, folder=None, backend="native", size="120x32", binary=None):
+    def start(self, folder=None, size="120x32", binary=None):
         if self.root.exists():
             raise Failure(f"{self.root} is in use: run `stop` first, or pick another --name")
         for tool in ("tmux", "claude", "git"):
@@ -92,7 +92,7 @@ class Drive:
                                    stdout=log, stderr=log, start_new_session=True)
         cols, rows = size.split("x")
         self.save({"folder": str(folder), "binary": str(binary),
-                   "backend": backend, "cols": cols, "rows": rows})
+                   "cols": cols, "rows": rows})
 
         def ready():
             if api.poll() is not None:
@@ -102,7 +102,7 @@ class Drive:
         until(ready, "the stand-in API to start")
         self.launch()
 
-    def launch(self):
+    def launch(self, shows="Sessions"):
         state = self.state()
         home = self.root / "home"
         # A clean environment: nothing of the caller's Claude account gets in.
@@ -110,8 +110,8 @@ class Drive:
             "HOME": str(home), "TERM": "xterm-256color", "LANG": "en_US.UTF-8", "SHELL": "/bin/sh",
             "PATH": f"{home}/bin:{os.environ['PATH']}",
             "XDG_RUNTIME_DIR": str(self.root / "r"), "TMPDIR": str(self.root / "t"),
-            "HARALD_STATE_DIR": str(self.root / "s"), "HARALD_BACKEND": state["backend"],
-            # Where Harald's own tmux sessions go with the tmux backend.
+            "HARALD_STATE_DIR": str(self.root / "s"),
+            # Where Harald looks for sessions of older versions, which ran in tmux.
             "TMUX_TMPDIR": str(self.root / "t"),
             "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{(self.root / 'port').read_text()}",
             "ANTHROPIC_AUTH_TOKEN": "stand-in",
@@ -122,7 +122,7 @@ class Drive:
                   "-c", state["folder"], "env", "-i", *pairs, state["binary"], env={**env})
         self.tmux("set", "-g", "status", "off")
         self.tmux("set", "-g", "remain-on-exit", "on")
-        self.wait("Sessions")
+        self.wait(shows)
 
     def restart(self):
         self.crash()
@@ -363,8 +363,7 @@ def main():
         for flag, options in arguments:
             sub.add_argument(flag, **options)
 
-    setup = [("--backend", {"default": "native", "choices": ["native", "tmux"]}),
-             ("--size", {"default": "120x32"}), ("--binary", {})]
+    setup = [("--size", {"default": "120x32"}), ("--binary", {})]
     command("start", ("folder", {"nargs": "?"}), *setup)
     command("key", ("keys", {"nargs": "+"}))
     command("type", ("text", {}))
@@ -386,7 +385,7 @@ def main():
     try:
         if args.command == "start":
             try:
-                drive.start(args.folder, args.backend, args.size, args.binary)
+                drive.start(args.folder, args.size, args.binary)
             except Failure:
                 if drive.state_file.exists():
                     print("Harald did not start properly. Run `stop` when done looking.",

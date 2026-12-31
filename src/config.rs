@@ -11,40 +11,6 @@ pub struct ConfigFile {
     pub keys: KeysSection,
     #[serde(default)]
     pub providers: ProvidersConfig,
-    #[serde(default)]
-    pub sessions: SessionsConfig,
-}
-
-#[derive(Debug, Default, Deserialize)]
-pub struct SessionsConfig {
-    #[serde(default)]
-    pub backend: BackendKind,
-}
-
-/// What runs new sessions.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum BackendKind {
-    #[default]
-    Tmux,
-    /// A background Harald process per session, without tmux.
-    Native,
-}
-
-impl BackendKind {
-    /// Apply the `HARALD_BACKEND` environment variable, which wins over the
-    /// config file.
-    pub fn with_override(self, value: Option<&str>) -> Self {
-        match value {
-            Some("native") => Self::Native,
-            Some("tmux") => Self::Tmux,
-            None | Some("") => self,
-            Some(other) => {
-                tracing::warn!("unknown HARALD_BACKEND '{}', ignoring it", other);
-                self
-            }
-        }
-    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -443,7 +409,7 @@ fn resolve(field: Option<OneOrMany>, defaults: Vec<KeyEvent>) -> Vec<KeyEvent> {
 }
 
 /// Load full configuration from a TOML file, falling back to defaults.
-pub fn load_config(path: &Path) -> (KeyBindings, ProvidersConfig, SessionsConfig) {
+pub fn load_config(path: &Path) -> (KeyBindings, ProvidersConfig) {
     let content = match std::fs::read_to_string(path) {
         Ok(c) => c,
         Err(_) => return Default::default(),
@@ -459,7 +425,7 @@ pub fn load_config(path: &Path) -> (KeyBindings, ProvidersConfig, SessionsConfig
 
     let providers = config.providers;
     let keybindings = resolve_keybindings(config.keys);
-    (keybindings, providers, config.sessions)
+    (keybindings, providers)
 }
 
 /// Load keybindings from a TOML file, falling back to defaults.
@@ -766,16 +732,11 @@ mod tests {
     }
 
     #[test]
-    fn backend_defaults_to_tmux_and_can_be_changed() {
-        let parse = |s: &str| toml::from_str::<ConfigFile>(s).unwrap().sessions.backend;
-        assert_eq!(parse(""), BackendKind::Tmux);
-        assert_eq!(parse("[sessions]\nbackend = \"native\""), BackendKind::Native);
-
-        let tmux = BackendKind::Tmux;
-        assert_eq!(tmux.with_override(None), BackendKind::Tmux);
-        assert_eq!(tmux.with_override(Some("native")), BackendKind::Native);
-        assert_eq!(BackendKind::Native.with_override(Some("tmux")), BackendKind::Tmux);
-        assert_eq!(BackendKind::Native.with_override(Some("typo")), BackendKind::Native);
+    fn settings_of_older_versions_do_not_stop_the_rest_from_loading() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("harald.toml");
+        std::fs::write(&path, "[sessions]\nbackend = \"tmux\"\n[keys.sidebar]\nquit = \"z\"").unwrap();
+        assert_eq!(load(&path).sidebar.quit[0].code, KeyCode::Char('z'));
     }
 
     #[test]

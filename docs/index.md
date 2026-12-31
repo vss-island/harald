@@ -13,7 +13,6 @@ harald
 - **[Shows who needs you](sessions.md#which-session-comes-up).** Errors come first, then questions about permissions, then finished tasks.
 - **[Keeps sessions running](how-it-works.md#when-harald-stops).** They run outside of Harald, so they survive when it quits or crashes.
 - **[Shows what changed](changes.md).** Read the changes of a session, comment on lines, and hand the comments back to Claude.
-- **[Works with or without tmux](native.md).** Harald can also run sessions itself.
 
 ## Find your way
 
@@ -23,7 +22,6 @@ harald
 | Know what a status means, or use worktrees | [Sessions](sessions.md) |
 | Look up a key | [Keys and mouse](keys.md) |
 | Review, commit and push what a session did | [Review changes](changes.md) |
-| Do without tmux | [Run without tmux](native.md) |
 | Change a key | [Settings](settings.md) |
 | Fix a problem, or find a file | [Files and troubleshooting](troubleshooting.md) |
 | Know what happens inside | [How it works](how-it-works.md) |

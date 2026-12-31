@@ -20,7 +20,6 @@ Harald lets you run multiple Claude Code sessions from a single terminal. It mon
 
 ## Prerequisites
 
-- **tmux** 3.0+ — `brew install tmux` (macOS) or `apt install tmux` (Linux). Not needed with the [native backend](docs/native.md)
 - **Claude Code** CLI — `claude` must be available in your PATH
 - **Python 3** — passes events from Claude Code to Harald
 - **Rust** 1.92+ — builds Harald when you install it
@@ -52,7 +51,6 @@ The documentation is at <https://vss-island.github.io/harald/>, and in [`docs`](
 - [Sessions, statuses and worktrees](docs/sessions.md)
 - [Keys and mouse](docs/keys.md)
 - [Review, commit and push changes](docs/changes.md)
-- [Run without tmux](docs/native.md)
 - [Settings](docs/settings.md)
 - [Files and troubleshooting](docs/troubleshooting.md)
 - [How it works](docs/how-it-works.md)
@@ -85,8 +83,7 @@ harald/
 │   ├── events/              # Hook event types, attention queue, socket listener
 │   ├── diff/                # Changes view: git, comments, commit and pull request
 │   ├── input/               # Key encoding for sessions
-│   ├── host/                # Native backend: background process, protocol, terminal screen
-│   └── tmux/                # tmux CLI wrappers
+│   └── host/                # Background process for each session: protocol, terminal screen
 ├── scripts/
 │   ├── harald-hook.py       # Hook script (Python, primary)
 │   ├── harald-hook.sh       # Hook script (Bash, fallback)

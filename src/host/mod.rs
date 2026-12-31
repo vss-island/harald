@@ -1,4 +1,4 @@
-//! Sessions that Harald hosts itself, without tmux.
+//! The background process that runs each session.
 //!
 //! Each session has its own background process (`harald __host <spec>`). It
 //! owns the terminal the agent runs in, so the agent keeps running when the

@@ -3,9 +3,6 @@
 Harald reads `harald.toml` from the folder you start it in. Without that file, or if it isn't valid TOML, everything has its default.
 
 ```toml
-[sessions]
-backend = "native"          # or "tmux", the default
-
 [keys.sidebar]
 quit = "Q"
 move_down = ["j", "down", "ctrl+j"]
@@ -13,10 +10,6 @@ move_down = ["j", "down", "ctrl+j"]
 [keys.main_area]
 return_to_sidebar = "ctrl+b"
 ```
-
-## Sessions
-
-`backend` decides what runs new sessions, `tmux` or [`native`](native.md). The environment variable `HARALD_BACKEND` wins over it.
 
 ## Providers
 

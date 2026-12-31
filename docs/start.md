@@ -2,7 +2,6 @@
 
 ## What you need
 
-- **tmux** 3.0+ — `brew install tmux` (macOS) or `apt install tmux` (Linux). Not needed with the [native backend](native.md)
 - **Claude Code** CLI — `claude` must be available in your PATH
 - **Python 3** — passes events from Claude Code to Harald
 - **Rust** 1.92+ — builds Harald when you install it
