@@ -29,7 +29,8 @@ pub struct QueueEntry {
 /// - Stale entries (>5 min) can be manually dismissed
 pub struct AttentionQueue {
     entries: HashMap<SessionId, QueueEntry>,
-    /// Last time a session entered a given priority tier (for fairness cooldown)
+    /// When a session last entered a priority tier outside the cooldown, or was
+    /// switched to for it, whichever is later
     last_entry_time: HashMap<(SessionId, Priority), Instant>,
     /// Debounce window for error coalescing
     debounce_duration: Duration,
@@ -198,6 +199,18 @@ impl AttentionQueue {
     pub fn mark_seen(&mut self, session_id: &SessionId) {
         if let Some(entry) = self.entries.get_mut(session_id) {
             entry.seen = true;
+        }
+    }
+
+    /// Herald is taking the user to this session.
+    pub fn mark_switched(&mut self, session_id: &SessionId) {
+        self.mark_switched_at(session_id, Instant::now());
+    }
+
+    fn mark_switched_at(&mut self, session_id: &SessionId, now: Instant) {
+        self.mark_seen(session_id);
+        if let Some(entry) = self.entries.get(session_id) {
+            self.last_entry_time.insert((session_id.clone(), entry.priority), now);
         }
     }
 
@@ -559,6 +572,15 @@ mod tests {
         assert_eq!(q.len(), 1);
         assert!(q.next_to_show_at(now + Duration::from_secs(4)).is_none());
         assert!(q.next_to_show_at(now + Duration::from_secs(5)).is_some());
+
+        // The late switch starts a cooldown of its own
+        q.mark_switched_at(&sid("s1"), now + Duration::from_secs(5));
+        let resolve = make_event("s1", HookEventName::PostToolUse, Some("t2"));
+        q.process_event_at(&resolve, now + Duration::from_secs(6));
+        let e3 = make_event("s1", HookEventName::PermissionRequest, Some("t3"));
+        assert!(q.process_event_at(&e3, now + Duration::from_secs(6)));
+        assert!(q.next_to_show_at(now + Duration::from_secs(9)).is_none());
+        assert!(q.next_to_show_at(now + Duration::from_secs(10)).is_some());
     }
 
     #[test]
