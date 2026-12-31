@@ -4,7 +4,7 @@
 
 - **tmux** 3.0+ — `brew install tmux` (macOS) or `apt install tmux` (Linux). Not needed with the [native backend](native.md)
 - **Claude Code** CLI — `claude` must be available in your PATH
-- **Python 3** — passes events from Claude Code to Herald
+- **Python 3** — passes events from Claude Code to Harald
 - **Rust** 1.92+ — only needed to build from source
 
 ## Build it
@@ -14,13 +14,13 @@ git clone https://github.com/vss-island/harald && cd harald
 cargo install --path .
 ```
 
-This puts `herald` in the folder where Cargo installs programs, usually `~/.cargo/bin`. Start it in the Git repository you want to work on:
+This puts the program `herald` in the folder where Cargo installs programs, usually `~/.cargo/bin`. The program, its settings file and its folders still have the project's earlier name, Herald. Start it in the Git repository you want to work on:
 
 ```sh
 herald
 ```
 
-In a folder without a Git repository, Herald opens the last project you used. Press `Ctrl+n` there, choose the folder and press Enter. That starts your first session, so go on with step 2 below.
+In a folder without a Git repository, Harald opens the last project you used. Press `Ctrl+n` there, choose the folder and press Enter. That starts your first session, so go on with step 2 below.
 
 ## Your first session
 
@@ -30,4 +30,4 @@ In a folder without a Git repository, Herald opens the last project you used. Pr
 4. When a session needs attention, it appears in the main area. Type your response directly.
 5. Press **Ctrl+g** to return to the sidebar and check on other sessions, **Ctrl+t** to start another one, or **Option+Shift+]** (Alt+Shift+] on Linux) to move to the next one. On a Mac, [the terminal has to pass on Option](keys.md#main-area).
 
-Quitting Herald with `Ctrl+q` in the sidebar doesn't end the sessions. Start it again and they are back in the list. [All keys](keys.md) are on a page of their own.
+Quitting Harald with `Ctrl+q` in the sidebar doesn't end the sessions. Start it again and they are back in the list. [All keys](keys.md) are on a page of their own.

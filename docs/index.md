@@ -1,6 +1,6 @@
-# Herald
+# Harald
 
-Run many Claude Code sessions in one terminal. Herald watches all of them and brings up the one that needs you: a question about a permission, an error, or a finished task.
+Run many Claude Code sessions in one terminal. Harald watches all of them and brings up the one that needs you: a question about a permission, an error, or a finished task.
 
 ```sh
 git clone https://github.com/vss-island/harald && cd harald
@@ -12,9 +12,9 @@ herald
 ## What it does
 
 - **[Shows who needs you](sessions.md#which-session-comes-up).** Errors come first, then questions about permissions, then finished tasks.
-- **[Keeps sessions running](how-it-works.md#when-herald-stops).** They run outside of Herald, so they survive when it quits or crashes.
+- **[Keeps sessions running](how-it-works.md#when-harald-stops).** They run outside of Harald, so they survive when it quits or crashes.
 - **[Shows what changed](changes.md).** Read the changes of a session, comment on lines, and hand the comments back to Claude.
-- **[Works with or without tmux](native.md).** Herald can also run sessions itself.
+- **[Works with or without tmux](native.md).** Harald can also run sessions itself.
 
 ## Find your way
 

@@ -1,6 +1,6 @@
 # Settings
 
-Herald reads `herald.toml` from the folder you start it in. Without that file, or if it isn't valid TOML, everything has its default.
+Harald reads `herald.toml` from the folder you start it in. Without that file, or if it isn't valid TOML, everything has its default.
 
 ```toml
 [sessions]
@@ -24,7 +24,7 @@ return_to_sidebar = "ctrl+b"
 
 ## Keys
 
-An action has one key or a list of them, and they replace its default keys. A key that Herald doesn't know is ignored, and if none is left, the action keeps its default keys.
+An action has one key or a list of them, and they replace its default keys. A key that Harald doesn't know is ignored, and if none is left, the action keeps its default keys.
 
 Write modifiers in front, as in `ctrl+g`. There are `ctrl`, `shift` and `alt`. Keys with names are `enter`, `esc`, `tab`, `backspace`, `delete`, `space`, `up`, `down`, `left`, `right`, `home`, `end`, `pageup` and `pagedown`.
 

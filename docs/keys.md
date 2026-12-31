@@ -1,6 +1,6 @@
 # Keys and mouse
 
-The focus is on the sidebar when Herald starts. Many keys are the same as in a web browser, with Ctrl in place of Cmd on a Mac. Most keys can be changed in the [settings](settings.md). The keys of the view with changes are in [Review changes](changes.md#keys).
+The focus is on the sidebar when Harald starts. Many keys are the same as in a web browser, with Ctrl in place of Cmd on a Mac. Most keys can be changed in the [settings](settings.md). The keys of the view with changes are in [Review changes](changes.md#keys).
 
 ## Sidebar
 
@@ -15,10 +15,10 @@ The focus is on the sidebar when Herald starts. Many keys are the same as in a w
 | `Tab` | Switch to main area |
 | `v` | View the selected session's changes |
 | `d` | Dismiss attention alert for selected session |
-| `Ctrl+w` / `x` / `Delete` | Kill selected session, with its worktree and branch if it has its own. Herald asks first: `y` kills it, any other key keeps it |
-| `Ctrl+q` / `q` / `Ctrl+c` | Quit Herald (sessions keep running) |
+| `Ctrl+w` / `x` / `Delete` | Kill selected session, with its worktree and branch if it has its own. Harald asks first: `y` kills it, any other key keeps it |
+| `Ctrl+q` / `q` / `Ctrl+c` | Quit Harald (sessions keep running) |
 
-The sidebar groups sessions by project. The current project is that of the selected session. When Herald starts, it is the folder you started it in, or the last project you used if that folder is not in a git repository. `Ctrl+t` also uses a new worktree if the last session in that project did.
+The sidebar groups sessions by project. The current project is that of the selected session. When Harald starts, it is the folder you started it in, or the last project you used if that folder is not in a git repository. `Ctrl+t` also uses a new worktree if the last session in that project did.
 
 ## New session form
 
