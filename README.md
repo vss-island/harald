@@ -59,7 +59,7 @@ Once Herald is running:
 
 ## Documentation
 
-The documentation is at <https://vss-island.github.io/herald/>, and in [`docs`](docs/index.md):
+The documentation is at <https://vss-island.github.io/harald/>, and in [`docs`](docs/index.md):
 
 - [Keys and mouse](docs/keys.md)
 - [Review, commit and push changes](docs/changes.md)
