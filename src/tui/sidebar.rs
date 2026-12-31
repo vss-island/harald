@@ -166,12 +166,6 @@ impl Sidebar<'_> {
         let color = Style::default().fg(look.color);
 
         let mut name = Style::default();
-        if index == self.selected_index {
-            let background = if self.has_focus { theme::SELECTED } else { theme::BAR };
-            buf.set_style(area, Style::default().bg(background));
-            // Also readable if the terminal's own colors are dark on light.
-            name = name.fg(Color::Indexed(255));
-        }
         let mut label = color;
         if look.urgency > 0 {
             label = label.add_modifier(Modifier::BOLD);
@@ -194,6 +188,10 @@ impl Sidebar<'_> {
             Span::styled(status, label),
         ]);
         Widget::render(line, area, buf);
+        if index == self.selected_index {
+            let background = if self.has_focus { theme::SELECTED } else { theme::BAR };
+            theme::select(area, background, buf);
+        }
     }
 }
 

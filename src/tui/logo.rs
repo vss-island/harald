@@ -1,4 +1,5 @@
-//! The picture on the empty screen: a herald's trumpet and its banner.
+//! The picture on the empty screen: the king from Herald's island on
+//! <https://vsslog.dev>, in stone and on his throne.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -6,23 +7,47 @@ use ratatui::style::Color;
 
 /// One letter per pixel, two rows of pixels per line of text. Pixels come out
 /// about square that way.
-const TRUMPET: &[&str] = &[
-    "................................oo.",
-    "..............................oooo.",
-    "oo.........................ooooooo.",
-    "oooooooooooooooooooooooooooooooooo.",
-    "oo...s..............s......sssssss.",
-    ".....bbbbbbbbbbbbbbbb.........ssss.",
-    ".....bbbbbbbbbbbbbbbb...........ss.",
-    ".....bbbwwbbbbbbbbbbb..............",
-    ".....bbbbwwbbbbbbbbbb..............",
-    ".....bbbbbwwbbbbbbbbb..............",
-    ".....bbbbwwbbbbbbbbbb..............",
-    ".....bbbwwbbwwwwwbbbb..............",
-    ".....bbbbbbbbbbbbbbbb..............",
-    ".....bbbbbbbbbbbbbbbb..............",
-    ".....bbbbbb....bbbbbb..............",
-    ".....bbb..........bbb..............",
+const KING: &[&str] = &[
+    "....................tttt....................",
+    "..................tttttttt..................",
+    ".................ttwwwwnntt.................",
+    "......tttt.....ttthhwwwwhhttt.....tttt......",
+    ".......ttt...ttmohhhwwwwhhhottt...ttt.......",
+    "........ttt.tmmoihhwwwwwwhhioott.ttt........",
+    "........tttttoiiiwwwwwwwwnniiiottttt........",
+    "........ttttoiiiwkkwwwwwwkkniiiotttt........",
+    "........ttttiiinwwkkkwwkkknnniiitttt........",
+    "......kkttttiiinnweewnnweennniiittttkk......",
+    "......kkkkttiiinnwwwwnnwwwwnniiittkkkk......",
+    ".......kkkkkiinnwwwwnnnnwwwwnniikkkkk.......",
+    "........kkkkkkkkkknnnnnnnnkkkkkkkkkk........",
+    ".......wtkkkkkkkkkkkknnkkkkkkkkkkkktw.......",
+    ".......wwtckkkkkkkkkkkkkkkkkkkkkkctww.......",
+    "..w....wwwtcckkkkkkkkcckkkkkkkkcctwww....w..",
+    "..www...wwwticccccccckkccccccccitwww...www..",
+    "...wwww.gggggiyykkkkkkkkkkkkyyiggggg.wwww...",
+    "....wwwggggggssskkkckkkkckkksssggggggwww....",
+    "......ggssgggggskkkckkkkckkksgggggssgg......",
+    "......gsgsssgssskkkckkkkckkksssgsssgsg......",
+    ".....igsssgsssgskskkkkkkkksksgsssgsssgi.....",
+    "....iissgsssgsssgskkgkkgkksgsssgsssgssii....",
+    "...iiigsssgsssgsssksskkssksssgsssgsssgiii...",
+    "...iddddddssgsssgsssgkkgsssgsssgssddddddi...",
+    "...mmmddddssssssssssoooossssssssssddddmmm...",
+    "..immmdddddddddddddoobboodddddddddddddmmmi..",
+    "..iggggdgggddddddddobooboddddddddgggdggggi..",
+    "..iiaaaaaasiiiiiiiiiooooiiiiiiiiisaaaaaaii..",
+    ".iiiaaaaaasiillllllgiiiiglllllliisaaaaaaiii.",
+    ".iiiaaaaaasgllllllllgiigllllllllgsaaaaaaiii.",
+    ".iiiaaaaaasgglllllllgssglllllllggsaaaaaaiii.",
+    ".iiiaaaaaassgllllllggssggllllllgssaaaaaaiii.",
+    ".iiaaaaaaasggggggggggssggggggggggsaaaaaaaii.",
+    "....aaaaaattgggggggggiigggggggggttaaaaaa....",
+    "....aaaaaa..ggggggggg..ggggggggg..aaaaaa....",
+    "....aaaaaatdggggggggg..gggggggggdtaaaaaa....",
+    "....aaaaammdddddddddd..dddddddddddaaaaaa....",
+    "....aaaaammmddddddddd..dddddddddddaaaaaa....",
+    "..........mmddddddddd..ddddddddddd..........",
 ];
 
 const NAME: &[&str] = &[
@@ -33,16 +58,35 @@ const NAME: &[&str] = &[
     "1...1.22222.3...3.4...4.55555.6666.",
 ];
 
-const WIDTH: u16 = 35;
-const TRUMPET_HEIGHT: u16 = 8;
+const KING_WIDTH: u16 = 44;
+const KING_HEIGHT: u16 = 20;
+/// Down to his chest, for when there is no room for all of him.
+const BUST_HEIGHT: u16 = 12;
+const NAME_WIDTH: u16 = 35;
 const NAME_HEIGHT: u16 = 3;
 
 fn color(pixel: u8) -> Option<Color> {
     let index = match pixel {
-        b'o' => 214,
-        b's' => 172,
-        b'b' => 31,
-        b'w' => 231,
+        // Stone, from light to dark.
+        b'w' => 254,
+        b'l' => 252,
+        b's' => 250,
+        b'n' => 249,
+        b'g' => 247,
+        b'h' => 246,
+        b't' => 242,
+        b'a' => 241,
+        b'i' => 239,
+        b'd' => 238,
+        // Beard and brows, with lighter strands.
+        b'k' => 23,
+        b'c' => 66,
+        // Gold, the shadow in it, and glowing eyes and clasps.
+        b'o' => 178,
+        b'b' => 94,
+        b'e' | b'y' => 221,
+        // Moss.
+        b'm' => 71,
         // The name goes from cyan to blue.
         b'1' => 44,
         b'2' => 38,
@@ -72,11 +116,6 @@ fn draw(picture: &[&str], x: u16, y: u16, buf: &mut Buffer) {
                 (Some(top), Some(bottom)) if top == bottom => {
                     cell.set_char('█').set_fg(top);
                 }
-                // The banner goes behind its sign, whose color would otherwise
-                // show at the edges of the cell in some terminals.
-                (Some(top), Some(bottom)) if pixel == b'b' => {
-                    cell.set_char('▄').set_fg(bottom).set_bg(top);
-                }
                 (Some(top), Some(bottom)) => {
                     cell.set_char('▀').set_fg(top).set_bg(bottom);
                 }
@@ -89,18 +128,21 @@ fn draw(picture: &[&str], x: u16, y: u16, buf: &mut Buffer) {
 /// rows left free under it. Returns the first of those, or `None` if there is
 /// no room for any of it.
 pub fn render(area: Rect, below: u16, buf: &mut Buffer) -> Option<u16> {
-    let whole = TRUMPET_HEIGHT + 1 + NAME_HEIGHT;
-    let height = if area.height >= whole + below { whole } else { NAME_HEIGHT };
-    if area.width < WIDTH || area.height < height + below {
+    let room = area.height.checked_sub(NAME_HEIGHT + below)?;
+    if area.width < NAME_WIDTH {
         return None;
     }
-    let x = area.x + (area.width - WIDTH) / 2;
-    let mut y = area.y + (area.height - height - below) / 2;
-    if height == whole {
-        draw(TRUMPET, x, y, buf);
-        y += TRUMPET_HEIGHT + 1;
+    // With an empty row between him and the name.
+    let king = [KING_HEIGHT, BUST_HEIGHT]
+        .into_iter()
+        .find(|&height| height < room && area.width >= KING_WIDTH);
+    let mut y = area.y + (room - king.map_or(0, |height| height + 1)) / 2;
+    let center = |width: u16| area.x + (area.width - width) / 2;
+    if let Some(height) = king {
+        draw(&KING[..2 * height as usize], center(KING_WIDTH), y, buf);
+        y += height + 1;
     }
-    draw(NAME, x, y, buf);
+    draw(NAME, center(NAME_WIDTH), y, buf);
     Some(y + NAME_HEIGHT)
 }
 
@@ -110,18 +152,28 @@ mod tests {
 
     #[test]
     fn pictures_have_their_stated_size() {
-        assert!(TRUMPET.iter().chain(NAME).all(|row| row.len() == WIDTH as usize));
-        assert_eq!(TRUMPET.len().div_ceil(2), TRUMPET_HEIGHT as usize);
+        assert!(KING.iter().all(|row| row.len() == KING_WIDTH as usize));
+        assert_eq!(KING.len(), 2 * KING_HEIGHT as usize);
+        assert!(NAME.iter().all(|row| row.len() == NAME_WIDTH as usize));
         assert_eq!(NAME.len().div_ceil(2), NAME_HEIGHT as usize);
+        let unknown = |&p: &u8| p != b'.' && color(p).is_none();
+        assert!(!KING.iter().chain(NAME).any(|row| row.as_bytes().iter().any(unknown)));
     }
 
     #[test]
     fn draws_what_fits() {
-        for (height, first_free) in [(14, Some(12)), (13, Some(7)), (5, Some(3)), (4, None)] {
-            let area = Rect::new(0, 0, 40, height);
-            assert_eq!(render(area, 2, &mut Buffer::empty(area)), first_free, "{height}");
-        }
-        let area = Rect::new(0, 0, 34, 40);
-        assert_eq!(render(area, 2, &mut Buffer::empty(area)), None);
+        let below = |width, height| {
+            let area = Rect::new(0, 0, width, height);
+            render(area, 2, &mut Buffer::empty(area))
+        };
+        assert_eq!(below(50, 26), Some(24));
+        // Only his head and chest, and then only the name.
+        assert_eq!(below(50, 25), Some(19));
+        assert_eq!(below(50, 18), Some(16));
+        assert_eq!(below(50, 17), Some(9));
+        assert_eq!(below(43, 26), Some(13));
+        assert_eq!(below(50, 5), Some(3));
+        assert_eq!(below(50, 4), None);
+        assert_eq!(below(34, 40), None);
     }
 }

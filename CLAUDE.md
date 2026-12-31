@@ -43,7 +43,7 @@ Herald is a TUI session orchestrator that manages multiple concurrent Claude Cod
 | `src/input/tmux_keys.rs` | Key-to-tmux escape sequence mapping |
 | `src/tui/sidebar.rs` | Session list, grouped by project, with status-colored indicators |
 | `src/tui/theme.rs` | Colors, borders and key hints for the whole screen. Use these instead of picking colors |
-| `src/tui/logo.rs` | The picture on the empty screen, as pixels |
+| `src/tui/logo.rs` | The king on the empty screen, as pixels. `docs/logo.png` is a copy for the README |
 | `src/tui/dialogs.rs` | Text fields, and the dialog to start a session in another project |
 | `src/tmux/commands.rs` | tmux CLI wrappers |
 | `src/host/server.rs` | Native backend: background process that owns one session's terminal (`herald __host <spec>`) |

@@ -59,7 +59,7 @@ impl<'a> StatusBar<'a> {
         if self.error.is_none() {
             line.spans.push(if self.attention_count > 0 {
                 Span::styled(
-                    format!("● {} need attention", self.attention_count),
+                    format!("{} need attention", self.attention_count),
                     Style::default().fg(theme::WAITING).add_modifier(Modifier::BOLD),
                 )
             } else {

@@ -4,6 +4,8 @@
 //! Terminal before macOS 26) don't show others. All characters are ones that
 //! ordinary fonts have, without needing a patched font.
 
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType};
@@ -28,6 +30,20 @@ pub const BAR: Color = Color::Indexed(236);
 pub const MARKER: &str = "▌";
 /// Between details.
 pub const DOT: &str = " · ";
+
+/// Mark a row that has been drawn. Text without a color of its own, and dim
+/// text, become light, because the row is dark even if the terminal is not.
+pub fn select(row: Rect, background: Color, buf: &mut Buffer) {
+    for position in row.intersection(buf.area).positions() {
+        let cell = &mut buf[position];
+        cell.bg = background;
+        match cell.fg {
+            Color::Reset => cell.fg = Color::Indexed(255),
+            DIM => cell.fg = Color::Indexed(250),
+            _ => {}
+        }
+    }
+}
 
 pub fn dim() -> Style {
     Style::default().fg(DIM)
@@ -83,6 +99,18 @@ pub fn hint_at<'a>(hints: impl IntoIterator<Item = &'a str>, column: usize) -> O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_on_the_selected_row_is_light() {
+        let row = Rect::new(0, 0, 3, 1);
+        let mut buf = Buffer::empty(row);
+        buf.set_string(1, 0, "b", dim());
+        buf.set_string(2, 0, "c", Style::default().fg(DONE));
+        select(Rect::new(0, 0, 9, 9), SELECTED, &mut buf);
+        assert!(buf.content.iter().all(|cell| cell.bg == SELECTED));
+        let colors: Vec<_> = buf.content.iter().map(|cell| cell.fg).collect();
+        assert_eq!(colors, [Color::Indexed(255), Color::Indexed(250), DONE]);
+    }
 
     #[test]
     fn hints_are_found_where_they_are_drawn() {

@@ -519,18 +519,14 @@ impl NewSessionDialog {
         let visible = self.choices.iter().enumerate().skip(layout.first_choice);
         for (y, (i, path)) in (area.y..area.bottom()).zip(visible) {
             let row = Rect { y, height: 1, ..area };
-            let (marker, style) = if i == self.selected {
-                (theme::MARKER, Style::default().fg(Color::Indexed(255)))
-            } else {
-                (" ", Style::default())
-            };
+            let marker = if i == self.selected { theme::MARKER } else { " " };
             put(marker, row, theme::accent(), buf);
             let rest = Rect { x: row.x + 2, ..row }.intersection(row);
             let name = printable(&format!("{}  ", folder_name(path)));
-            let (x, _) = buf.set_stringn(rest.x, y, name, rest.width as usize, style);
+            let (x, _) = buf.set_stringn(rest.x, y, name, rest.width as usize, Style::default());
             put(&short_path(path), Rect { x, width: row.right().saturating_sub(x), ..row }, dim, buf);
             if i == self.selected {
-                buf.set_style(row, Style::default().bg(theme::SELECTED));
+                theme::select(row, theme::SELECTED, buf);
             }
         }
     }

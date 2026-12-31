@@ -327,7 +327,7 @@ impl DiffView {
                 buf.set_string(row.x, y, "●", Style::default().fg(theme::WAITING));
             }
             if i == self.cursor {
-                buf.set_style(row, Style::default().bg(theme::SELECTED));
+                theme::select(row, theme::SELECTED, buf);
             }
         }
     }

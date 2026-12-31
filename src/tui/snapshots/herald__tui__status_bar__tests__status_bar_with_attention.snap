@@ -2,4 +2,4 @@
 source: src/tui/status_bar.rs
 expression: output
 ---
- herald  TERMINAL │ ● 2 need attention │ q quit  n new  x kill  C-g sidebar
+ herald  TERMINAL │ 2 need attention │ q quit  n new  x kill  C-g sidebar
