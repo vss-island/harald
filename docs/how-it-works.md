@@ -12,12 +12,12 @@ The queue decides what to show you. There are four kinds of events:
 
 | Priority | Events | Behavior |
 |----------|--------|----------|
-| CRITICAL | Tool errors | Surface immediately |
-| HIGH | Permission prompts | Surface immediately |
-| LOW | Session completions | Surface when idle |
-| INFO | Status updates | Sidebar indicator only |
+| CRITICAL | Tool errors | Come first |
+| HIGH | Permission prompts and other questions | Come second |
+| LOW | Session completions | Come last |
+| INFO | Status updates | Only change the status in the sidebar |
 
-The queue includes debouncing (2s), per-session fairness cooldowns (5s), and stale entry aging (30s visual indicator, 5min expiry).
+Herald only changes the session on screen when you are idle, as described in [Which session comes up](sessions.md#which-session-comes-up). A session has one entry at most. Errors that follow each other within 2 seconds count as one, and a session can't come back with the same priority within 5 seconds.
 
 ## When Herald stops
 

@@ -18,6 +18,10 @@ return_to_sidebar = "ctrl+b"
 
 `backend` decides what runs new sessions, `tmux` or [`native`](native.md). The environment variable `HERALD_BACKEND` wins over it.
 
+## Providers
+
+`default` under `[providers]` is the agent that new sessions use. `claude-code` is the only one so far.
+
 ## Keys
 
 An action has one key or a list of them, and they replace its default keys. A key that Herald doesn't know is ignored, and if none is left, the action keeps its default keys.
