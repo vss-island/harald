@@ -1,4 +1,4 @@
-# Builds the documentation, and publishes it from main as https://vss-island.github.io/herald/
+# Builds the documentation, and publishes it from main as https://vss-island.github.io/harald/
 name: Docs
 on:
   push:

@@ -10,7 +10,7 @@
 ## Build it
 
 ```sh
-git clone https://github.com/vss-island/herald && cd herald
+git clone https://github.com/vss-island/harald && cd harald
 cargo install --path .
 ```
 
