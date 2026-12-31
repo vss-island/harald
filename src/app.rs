@@ -29,7 +29,7 @@ use crate::session::model::{SessionId, SessionStatus};
 use crate::session::state_machine::{self, SessionEvent};
 use crate::tui::dialogs::{DialogField, DialogKeyLabels, DialogTarget, NewSessionDialog, TextInput};
 use crate::tui::layout::{self, Areas};
-use crate::tui::main_area::{HostedArea, MainArea};
+use crate::tui::main_area::{next_logo_change, HostedArea, MainArea};
 use crate::tui::publish::{Progress, PublishDialog};
 use crate::tui::sidebar::{ProjectGroup, Sidebar, SidebarTarget};
 use crate::tui::status_bar::StatusBar;
@@ -180,6 +180,8 @@ pub struct App {
     publish_runs: u64,
     /// Comments that were not sent before their diff view was closed.
     unsent_comments: HashMap<SessionId, Vec<Comment>>,
+    /// Since when the logo is on screen.
+    logo_since: Option<Instant>,
     pub last_keypress: Instant,
     pub should_quit: bool,
     pub runtime_dir: PathBuf,
@@ -244,6 +246,7 @@ impl App {
             publish: None,
             publish_runs: 0,
             unsent_comments: HashMap::new(),
+            logo_since: None,
             last_keypress: Instant::now(),
             should_quit: false,
             runtime_dir,
@@ -1544,6 +1547,17 @@ impl App {
         self.projects_with_sessions().into_iter().flat_map(|(_, ids)| ids).collect()
     }
 
+    /// Note whether the logo is on screen in this area, and return how long
+    /// until it moves. Call this before drawing.
+    pub fn update_logo(&mut self, area: Rect) -> Option<Duration> {
+        if self.active_session_id.is_some() || self.dialog.visible {
+            self.logo_since = None;
+            return None;
+        }
+        let since = *self.logo_since.get_or_insert_with(Instant::now);
+        next_logo_change(layout::split(area).content, since.elapsed())
+    }
+
     /// Render the full UI.
     pub fn render(&self, area: Rect, buf: &mut Buffer) {
         let Areas { content, sidebar, status } = layout::split(area);
@@ -1590,6 +1604,7 @@ impl App {
             let main = MainArea::new(self.captured_content.clone(), title, self.scroll_offset)
                 .focused(focused)
                 .covered(self.dialog.visible)
+                .shown_for(self.logo_since.map_or(Duration::ZERO, |since| since.elapsed()))
                 .new_session_key(new_key.replace('^', "Ctrl+"));
             Widget::render(main, content, buf);
         }
