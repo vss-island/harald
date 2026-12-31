@@ -3,6 +3,7 @@ title = "Harald"
 repo = "https://github.com/vss-island/harald"
 source = "docs"
 out = "target/docs"
+address = "https://vsslog.dev/harald/"
 base = "/harald/"
 theme = "docs/theme.blood"
 
