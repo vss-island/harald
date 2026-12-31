@@ -470,7 +470,7 @@ impl App {
         self.last_keypress = Instant::now();
         if let Some(id) = self.confirming_kill.take() {
             // Any other key only answers the question.
-            if key.code == KeyCode::Char('y') {
+            if key.code == KeyCode::Char('y') && key.modifiers.is_empty() {
                 self.pending_kill = Some(id);
             }
             return;
@@ -1994,6 +1994,10 @@ mod tests {
             assert!(text.contains("y: kill test, other keys: keep"), "{text}");
             // Pressed twice, it keeps the session.
             app.handle_key(key).await;
+            assert!(app.pending_kill.is_none() && app.confirming_kill.is_none());
+
+            app.handle_key(key).await;
+            app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL)).await;
             assert!(app.pending_kill.is_none() && app.confirming_kill.is_none());
 
             app.handle_key(key).await;
