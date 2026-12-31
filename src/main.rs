@@ -4,6 +4,7 @@ mod diff;
 mod events;
 mod host;
 mod input;
+mod legacy;
 mod projects;
 mod provider;
 mod session;
@@ -37,7 +38,7 @@ enum AppEvent {
     Paste(String),
     /// The terminal changed size.
     Resize,
-    /// A session Herald hosts itself has new output or has ended.
+    /// A session Harald hosts itself has new output or has ended.
     Session(session::model::SessionId),
     /// A session's changes were loaded for the diff view.
     Diff {
@@ -54,11 +55,11 @@ enum AppEvent {
 /// Get the current user's UID.
 ///
 /// SAFETY: `libc::getuid()` has no preconditions and cannot fail.
-fn current_uid() -> u32 {
+pub(crate) fn current_uid() -> u32 {
     unsafe { libc::getuid() }
 }
 
-/// The umask Herald was started with.
+/// The umask Harald was started with.
 static USER_UMASK: std::sync::OnceLock<libc::mode_t> = std::sync::OnceLock::new();
 
 /// Make files this process creates readable only by the user.
@@ -88,12 +89,12 @@ pub(crate) fn user_umask() -> Option<libc::mode_t> {
 }
 
 /// Determine the runtime directory for sockets and buffers.
-fn runtime_dir() -> PathBuf {
+fn runtime_dir(name: &str) -> PathBuf {
     if let Ok(xdg) = std::env::var("XDG_RUNTIME_DIR") {
-        PathBuf::from(xdg).join("herald")
+        PathBuf::from(xdg).join(name)
     } else {
         let uid = current_uid();
-        std::env::temp_dir().join(format!("herald-{}", uid))
+        std::env::temp_dir().join(format!("{name}-{uid}"))
     }
 }
 
@@ -141,9 +142,9 @@ pub(crate) fn ensure_runtime_dir(dir: &Path) -> Result<()> {
 }
 
 /// Install the hook script to the runtime directory.
-fn install_hook_script(runtime_dir: &Path) -> Result<PathBuf> {
-    let hook_path = runtime_dir.join("herald-hook.py");
-    let script = include_str!("../scripts/herald-hook.py");
+fn install_hook_script(runtime_dir: &Path, name: &str) -> Result<PathBuf> {
+    let hook_path = runtime_dir.join(name);
+    let script = include_str!("../scripts/harald-hook.py");
     std::fs::write(&hook_path, script).context("writing hook script")?;
     #[cfg(unix)]
     {
@@ -241,12 +242,12 @@ async fn run_tui() -> Result<()> {
     // Initialize logging to per-run timestamped file
     let log_dir = dirs::data_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("herald")
+        .join("harald")
         .join("logs");
     std::fs::create_dir_all(&log_dir).ok();
 
     let timestamp = chrono::Local::now().format("%Y-%m-%dT%H-%M-%S");
-    let log_filename = format!("herald-{}.log", timestamp);
+    let log_filename = format!("harald-{}.log", timestamp);
     let log_path = log_dir.join(&log_filename);
 
     let latest_link = log_dir.join("latest.log");
@@ -265,19 +266,24 @@ async fn run_tui() -> Result<()> {
             .init();
     }
 
-    tracing::info!("herald starting, log: {}", log_path.display());
+    tracing::info!("harald starting, log: {}", log_path.display());
     tracing::info!("pid: {}, uid: {}", std::process::id(), current_uid());
 
     // Setup runtime directory
-    let rt_dir = runtime_dir();
+    let rt_dir = runtime_dir("harald");
     tracing::info!("runtime dir: {}", rt_dir.display());
+    let old_sessions = legacy::move_folder(&runtime_dir(legacy::NAME), &rt_dir, legacy::was_used());
     ensure_runtime_dir(&rt_dir)?;
-    install_hook_script(&rt_dir)?;
+    install_hook_script(&rt_dir, "harald-hook.py")?;
+    if old_sessions {
+        // They still run it by its old name.
+        install_hook_script(&rt_dir, legacy::HOOK_SCRIPT)?;
+    }
 
-    eprintln!("herald: log file at {}", log_path.display());
+    eprintln!("harald: log file at {}", log_path.display());
 
     // A panic would otherwise leave the terminal unusable and hide its message.
-    // Panics on other threads do not end Herald, so they leave the screen alone.
+    // Panics on other threads do not end Harald, so they leave the screen alone.
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         tracing::error!("{info}");
@@ -295,9 +301,7 @@ async fn run_tui() -> Result<()> {
     let mut terminal = Terminal::new(backend)?;
 
     let size = terminal.size()?;
-    let config_path = std::env::current_dir()
-        .unwrap_or_default()
-        .join("herald.toml");
+    let config_path = legacy::settings_file(&std::env::current_dir().unwrap_or_default());
     let (keybindings, providers_config, sessions_config) = config::load_config(&config_path);
 
     let mut registry = ProviderRegistry::new();
@@ -314,7 +318,7 @@ async fn run_tui() -> Result<()> {
     let (final_tx, final_rx) = mpsc::unbounded_channel::<AppEvent>();
     let backend = sessions_config
         .backend
-        .with_override(std::env::var("HERALD_BACKEND").ok().as_deref());
+        .with_override(legacy::env("BACKEND").and_then(|v| v.into_string().ok()).as_deref());
     tracing::info!(?backend, "session backend");
     let session_tx = final_tx.clone();
     app.session_manager.configure(
@@ -324,14 +328,20 @@ async fn run_tui() -> Result<()> {
         }),
     );
     if let Some(dir) = dirs::data_dir() {
-        app.load_projects(dir.join("herald").join("projects.json"));
+        let file = dir.join("harald").join("projects.json");
+        legacy::copy_projects(&dir, &file);
+        app.load_projects(file);
     }
     app.set_terminal_size(Rect::new(0, 0, size.width, size.height));
 
-    // Reconnect to sessions Herald hosts itself
+    // Reconnect to sessions Harald hosts itself
     match app.session_manager.discover_hosted().await {
         Ok(discovered) => app.active_session_id = discovered.first().cloned(),
         Err(e) => tracing::warn!("could not look for running sessions: {:#}", e),
+    }
+
+    if let Err(e) = app.session_manager.take_over_old_tmux_sessions().await {
+        tracing::warn!("could not take over sessions from Herald: {:#}", e);
     }
 
     // Try to discover existing tmux sessions, whichever backend is chosen, so

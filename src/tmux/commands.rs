@@ -99,6 +99,22 @@ pub async fn rename_window(pane_id: &str, name: &str) -> Result<()> {
     Ok(())
 }
 
+pub async fn rename_session(session: &str, name: &str) -> Result<()> {
+    let output = run_tmux(args(&["rename-session", "-t", session, name])).await?;
+    if !output.success {
+        anyhow::bail!("failed to rename session '{}': {}", session, output.stderr);
+    }
+    Ok(())
+}
+
+pub async fn move_window(window: &str, session: &str) -> Result<()> {
+    let output = run_tmux(args(&["move-window", "-d", "-s", window, "-t", session])).await?;
+    if !output.success {
+        anyhow::bail!("failed to move '{}' to '{}': {}", window, session, output.stderr);
+    }
+    Ok(())
+}
+
 pub async fn list_panes(session: &str, format: &str) -> Result<Vec<String>> {
     let output = run_tmux(args(&["list-panes", "-s", "-t", session, "-F", format])).await?;
     if !output.success {
@@ -167,7 +183,7 @@ pub async fn paste(pane_id: &str, text: &str) -> Result<()> {
     // An escape could end the paste early and pass the rest off as typed keys.
     let text: String =
         text.chars().filter(|&c| !c.is_control() || matches!(c, '\n' | '\r' | '\t')).collect();
-    let buffer = format!("herald-{}", uuid::Uuid::new_v4());
+    let buffer = format!("harald-{}", uuid::Uuid::new_v4());
     // Through standard input, because arguments have a size limit.
     let mut load = tokio::process::Command::new("tmux")
         .args(["load-buffer", "-b", &buffer, "-"])

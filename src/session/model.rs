@@ -84,7 +84,7 @@ pub struct Session {
     /// created so that cleanup on kill can call WorktreeManager::remove with
     /// an explicit repo path, rather than inferring from the worktree's
     /// parent chain (which no longer points at the source repo under the
-    /// central `<data>/herald/worktrees/` layout).
+    /// central `<data>/harald/worktrees/` layout).
     pub repo_path: Option<PathBuf>,
     /// The name is a placeholder until the user's first message.
     pub unnamed: bool,

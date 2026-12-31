@@ -27,12 +27,12 @@ pub struct SessionsConfig {
 pub enum BackendKind {
     #[default]
     Tmux,
-    /// A background Herald process per session, without tmux.
+    /// A background Harald process per session, without tmux.
     Native,
 }
 
 impl BackendKind {
-    /// Apply the `HERALD_BACKEND` environment variable, which wins over the
+    /// Apply the `HARALD_BACKEND` environment variable, which wins over the
     /// config file.
     pub fn with_override(self, value: Option<&str>) -> Self {
         match value {
@@ -40,7 +40,7 @@ impl BackendKind {
             Some("tmux") => Self::Tmux,
             None | Some("") => self,
             Some(other) => {
-                tracing::warn!("unknown HERALD_BACKEND '{}', ignoring it", other);
+                tracing::warn!("unknown HARALD_BACKEND '{}', ignoring it", other);
                 self
             }
         }
@@ -689,14 +689,14 @@ mod tests {
 
     #[test]
     fn load_missing_file_returns_defaults() {
-        let kb = load(Path::new("/nonexistent/herald.toml"));
+        let kb = load(Path::new("/nonexistent/harald.toml"));
         assert_eq!(kb.sidebar.quit, SidebarKeys::default().quit);
     }
 
     #[test]
     fn load_empty_file_returns_defaults() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("herald.toml");
+        let path = dir.path().join("harald.toml");
         std::fs::write(&path, "").unwrap();
         let kb = load(&path);
         assert_eq!(kb.sidebar.quit[0].code, KeyCode::Char('q'));
@@ -706,7 +706,7 @@ mod tests {
     #[test]
     fn load_partial_override() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("herald.toml");
+        let path = dir.path().join("harald.toml");
         let mut f = std::fs::File::create(&path).unwrap();
         writeln!(f, "[keys.sidebar]").unwrap();
         writeln!(f, "quit = \"Q\"").unwrap();
@@ -728,7 +728,7 @@ mod tests {
     #[test]
     fn load_array_bindings() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("herald.toml");
+        let path = dir.path().join("harald.toml");
         let mut f = std::fs::File::create(&path).unwrap();
         writeln!(f, "[keys.sidebar]").unwrap();
         writeln!(f, "move_down = [\"j\", \"down\", \"ctrl+n\"]").unwrap();
@@ -746,7 +746,7 @@ mod tests {
     #[test]
     fn load_invalid_key_falls_back_to_default() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("herald.toml");
+        let path = dir.path().join("harald.toml");
         let mut f = std::fs::File::create(&path).unwrap();
         writeln!(f, "[keys.sidebar]").unwrap();
         writeln!(f, "quit = \"not_a_real_key\"").unwrap();
@@ -759,7 +759,7 @@ mod tests {
     #[test]
     fn load_invalid_toml_returns_defaults() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("herald.toml");
+        let path = dir.path().join("harald.toml");
         std::fs::write(&path, "this is not valid toml {{{{").unwrap();
         let kb = load(&path);
         assert_eq!(kb.sidebar.quit[0].code, KeyCode::Char('q'));

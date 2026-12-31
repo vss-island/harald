@@ -169,7 +169,7 @@ pub struct App {
     /// Folders that sessions were started in.
     projects: Projects,
     /// Where the next session starts: the project of the last session the user
-    /// opened, or at first the folder Herald was started in.
+    /// opened, or at first the folder Harald was started in.
     project: PathBuf,
     /// Session to start, once the screen says so (processed in the event loop)
     pending_launch: Option<Launch>,
@@ -330,7 +330,7 @@ impl App {
         }
     }
 
-    /// The active session, if Herald hosts it itself rather than tmux.
+    /// The active session, if Harald hosts it itself rather than tmux.
     pub fn active_hosted(&self) -> Option<&HostClient> {
         self.session_manager.hosted(self.active_session_id.as_ref()?)
     }
@@ -462,8 +462,8 @@ impl App {
     /// Handle a keyboard event.
     ///
     /// When main area is focused, ALL keys go to the tmux pane (except Esc).
-    /// When sidebar is focused, keys control herald (n/x/q/j/k/Enter/etc).
-    /// Ctrl-C only quits herald from the sidebar — in the main area it goes to Claude.
+    /// When sidebar is focused, keys control harald (n/x/q/j/k/Enter/etc).
+    /// Ctrl-C only quits harald from the sidebar — in the main area it goes to Claude.
     pub async fn handle_key(&mut self, key: KeyEvent) {
         if self.is_typing_ahead() {
             return;
@@ -605,7 +605,7 @@ impl App {
     /// Remember projects in this file, and choose the one to start with.
     pub fn load_projects(&mut self, file: PathBuf) {
         self.projects = Projects::load(file);
-        // Herald may be started from anywhere, such as the home folder.
+        // Harald may be started from anywhere, such as the home folder.
         if self.project.ancestors().any(|dir| dir.join(".git").exists()) {
             return;
         }
@@ -1551,7 +1551,7 @@ impl App {
         self.with_sidebar(|widget| Widget::render(widget, sidebar, buf));
 
         // Render main area with raw captured content
-        let herald = || Line::from(theme::title("herald"));
+        let harald = || Line::from(theme::title("harald"));
         let title = if let Some(ref id) = self.active_session_id {
             self.session_manager
                 .get(id)
@@ -1570,9 +1570,9 @@ impl App {
                     let details = Span::styled(details, theme::dim());
                     Line::from(vec![theme::title(s.nickname.clone()), details])
                 })
-                .unwrap_or_else(herald)
+                .unwrap_or_else(harald)
         } else {
-            herald()
+            harald()
         };
         let focused = self.focus == Focus::MainArea;
         if let Some(view) = &self.diff {
@@ -1779,12 +1779,12 @@ mod tests {
 
     fn make_app() -> App {
         let mut app = App::new(
-            PathBuf::from("/tmp/herald-test"),
+            PathBuf::from("/tmp/harald-test"),
             24,
             crate::config::KeyBindings::default(),
             test_registry(),
         );
-        app.project = PathBuf::from("/code/herald");
+        app.project = PathBuf::from("/code/harald");
         app
     }
 
@@ -1864,11 +1864,11 @@ mod tests {
     #[tokio::test]
     async fn n_starts_a_session_in_the_current_project() {
         let mut app = make_app();
-        app.project = "/code/herald".into();
+        app.project = "/code/harald".into();
         app.projects.record(&app.project, true).unwrap();
         app.handle_key(KeyEvent::from(KeyCode::Char('n'))).await;
         let wanted = Launch {
-            project: "/code/herald".into(),
+            project: "/code/harald".into(),
             provider_id: "claude-code".into(),
             worktree: true,
             name: None,
@@ -2213,7 +2213,7 @@ mod tests {
         let leave = KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL);
         let long_ago = || Instant::now() - Duration::from_secs(10);
 
-        // Seen because Herald switched to it.
+        // Seen because Harald switched to it.
         app.last_keypress = long_ago();
         app.handle_hook_event(make_hook("s1", HookEventName::PermissionRequest));
         assert_eq!(app.focus, Focus::MainArea);
@@ -2269,7 +2269,7 @@ mod tests {
         let mut kb = crate::config::KeyBindings::default();
         kb.sidebar.quit = vec![KeyEvent::new(KeyCode::Char('Q'), KeyModifiers::NONE)];
         let mut app = App::new(
-            PathBuf::from("/tmp/herald-test"),
+            PathBuf::from("/tmp/harald-test"),
             24, kb, test_registry(),
         );
         // Default 'q' should no longer quit
@@ -2287,7 +2287,7 @@ mod tests {
             KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL),
         ];
         let mut app = App::new(
-            PathBuf::from("/tmp/herald-test"),
+            PathBuf::from("/tmp/harald-test"),
             24, kb, test_registry(),
         );
         app.focus = Focus::MainArea;
@@ -2348,7 +2348,7 @@ mod tests {
         let mut app = make_app();
         add_fake_session(&mut app, "s1");
         app.focus = Focus::Dialog;
-        app.dialog.open(vec!["/code/herald".into()], std::path::Path::new(""));
+        app.dialog.open(vec!["/code/harald".into()], std::path::Path::new(""));
         let output = render_app(&app);
         insta::assert_snapshot!(output);
     }

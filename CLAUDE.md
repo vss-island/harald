@@ -5,7 +5,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Build & Run
 
 ```bash
-cargo build --release          # Build optimized binary at ./target/release/herald
+cargo build --release          # Build optimized binary at ./target/release/harald
 cargo run                      # Debug build + run
 cargo test                     # All tests
 cargo test queue::             # Run tests for a specific module
@@ -19,7 +19,7 @@ cargo insta review             # Review snapshot test changes
 
 ## Try your change in the real app
 
-Before calling a change to Herald done, use it. `scripts/drive/drive.py` runs the real Herald with the real Claude Code, in a home folder of its own and without an account (a stand-in answers instead of the API). It needs tmux.
+Before calling a change to Harald done, use it. `scripts/drive/drive.py` runs the real Harald with the real Claude Code, in a home folder of its own and without an account (a stand-in answers instead of the API). It needs tmux.
 
 ```bash
 cargo build
@@ -34,7 +34,7 @@ python3 $drive type 'write: a.txt hello'   # Makes Claude ask to create a file; 
 python3 $drive key Enter
 python3 $drive click '+ Other project'
 python3 $drive screen                      # The screen as text
-python3 $drive shot /tmp/herald.png        # ... or as a picture, to look at layout and colours
+python3 $drive shot /tmp/harald.png        # ... or as a picture, to look at layout and colours
 python3 $drive stop                        # Always do this at the end
 ```
 
@@ -44,13 +44,13 @@ Not covered: a signed-in account (login, real answers) and opening a pull reques
 
 ## Architecture
 
-Herald is a TUI session orchestrator that manages multiple concurrent Claude Code sessions from a single terminal. It auto-surfaces sessions needing human attention (errors > permission prompts > completions).
+Harald is a TUI session orchestrator that manages multiple concurrent Claude Code sessions from a single terminal. It auto-surfaces sessions needing human attention (errors > permission prompts > completions).
 
 ### Core Data Flow
 
 1. **Session launch** — `SessionManager::launch()` creates a tmux window, writes the hooks to a settings file of its own in the runtime directory, runs `claude --settings <file>`, spawns a `HookListener`
 2. **Event reception** — Claude Code fires hook events → hook script (Python/Bash) forwards via Unix domain socket → `HookListener` deserializes and sends to `AttentionQueue`
-3. **Priority queue** — `AttentionQueue` maintains at most one entry per session, with priority replacement, error debounce (2s), and a cooldown (5s per tier) in which a session is listed but not switched to. Herald switches to an entry at most once
+3. **Priority queue** — `AttentionQueue` maintains at most one entry per session, with priority replacement, error debounce (2s), and a cooldown (5s per tier) in which a session is listed but not switched to. Harald switches to an entry at most once
 4. **Rendering** — Event loop (`main.rs`) uses `tokio::select!` over keyboard events, hook events, and render ticks. `App::render()` draws sidebar + main area via ratatui
 
 ### Key Modules
@@ -63,7 +63,8 @@ Herald is a TUI session orchestrator that manages multiple concurrent Claude Cod
 | `src/events/hook_listener.rs` | Unix socket listener with buffer-file recovery for crash resilience |
 | `src/events/status_mapper.rs` | Pure function mapping hook events → SessionStatus transitions |
 | `src/projects.rs` | Recent projects, path completion and names for sessions |
-| `src/config.rs` | TOML keybinding config loader (`herald.toml`) |
+| `src/legacy.rs` | Finds settings, projects and running sessions from when Harald was called Herald. The only place for the old name, apart from the hook scripts |
+| `src/config.rs` | TOML keybinding config loader (`harald.toml`) |
 | `src/input/batcher.rs` | Keystroke batching — literal keys batched and flushed after 8ms to reduce tmux spawns |
 | `src/input/tmux_keys.rs` | Key-to-tmux escape sequence mapping |
 | `src/tui/sidebar.rs` | Session list, grouped by project, with status-colored indicators |
@@ -71,20 +72,20 @@ Herald is a TUI session orchestrator that manages multiple concurrent Claude Cod
 | `src/tui/logo.rs` | The king on the empty screen, as pixels. `docs/logo.png` is a copy for the README |
 | `src/tui/dialogs.rs` | Text fields, and the dialog to start a session in another project |
 | `src/tmux/commands.rs` | tmux CLI wrappers |
-| `src/host/server.rs` | Native backend: background process that owns one session's terminal (`herald __host <spec>`) |
-| `src/host/client.rs` | Herald's connection to a host: launch, reconnect, input, kill |
+| `src/host/server.rs` | Native backend: background process that owns one session's terminal (`harald __host <spec>`) |
+| `src/host/client.rs` | Harald's connection to a host: launch, reconnect, input, kill |
 | `src/host/screen.rs` | Terminal emulation (`alacritty_terminal`), drawing, and snapshots for reconnecting clients |
 | `src/host/protocol.rs` | Host/client framing. Hosts outlive upgrades, so keep it compatible |
 | `src/input/term_keys.rs` | Key, paste and mouse wheel encoding for hosted sessions |
 | `src/diff/` | Diff view: `load.rs` runs git, `parse.rs` parses its output, `comment.rs` turns comments on lines into a prompt, `publish.rs` commits, pushes and opens pull requests, `view.rs` holds state and draws |
 | `scripts/drive/` | Runs the real app from a script, for testing by hand and in CI |
-| `scripts/herald-hook.py` | Primary hook script (Python); `herald-hook.sh` is the bash fallback |
+| `scripts/harald-hook.py` | Primary hook script (Python); `harald-hook.sh` is the bash fallback |
 
 ### Session Backends
 
-`[sessions] backend` in `herald.toml`, or `HERALD_BACKEND`, chooses what runs new sessions: `tmux` (default) or `native`. Existing sessions of either kind are always discovered.
+`[sessions] backend` in `harald.toml`, or `HARALD_BACKEND`, chooses what runs new sessions: `tmux` (default) or `native`. Existing sessions of either kind are always discovered.
 
-With `native`, each session has a host process that owns the PTY and keeps its own copy of the screen. It forwards raw output, and Herald parses it locally. A client gets a snapshot when it connects, and one that falls behind is dropped and resynchronizes the same way. Host files live in `~/.herald/run` (`HERALD_STATE_DIR` overrides it), not the runtime directory, because macOS clears old files from `$TMPDIR`.
+With `native`, each session has a host process that owns the PTY and keeps its own copy of the screen. It forwards raw output, and Harald parses it locally. A client gets a snapshot when it connects, and one that falls behind is dropped and resynchronizes the same way. Host files live in `~/.harald/run` (`HARALD_STATE_DIR` overrides it), not the runtime directory, because macOS clears old files from `$TMPDIR`.
 
 ### SessionStatus State Machine
 
@@ -111,8 +112,8 @@ Any → Error (on unrecoverable failure)
 ### Runtime Directory
 
 Per-session sockets and buffer files live in a platform-specific runtime dir:
-- **Linux:** `$XDG_RUNTIME_DIR/herald/`
-- **macOS:** `$TMPDIR/herald-<uid>/` or `/tmp/herald-<uid>/`
+- **Linux:** `$XDG_RUNTIME_DIR/harald/`
+- **macOS:** `$TMPDIR/harald-<uid>/` or `/tmp/harald-<uid>/`
 
 Directory and files are created with restrictive permissions (0700/0600) and ownership is verified on startup.
 
@@ -126,7 +127,7 @@ Directory and files are created with restrictive permissions (0700/0600) and own
 
 ### Logging
 
-Structured logs (via `tracing`) write to `~/.local/share/herald/logs/`. Useful for debugging hook event flow and tmux interactions.
+Structured logs (via `tracing`) write to `~/.local/share/harald/logs/`. Useful for debugging hook event flow and tmux interactions.
 
 ### Design Docs
 

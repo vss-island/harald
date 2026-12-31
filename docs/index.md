@@ -5,7 +5,7 @@ Run many Claude Code sessions in one terminal. Harald watches all of them and br
 ```sh
 cargo install --git https://github.com/vss-island/harald
 cd ~/my-project              # where Claude Code should work
-herald
+harald
 ```
 
 ## What it does

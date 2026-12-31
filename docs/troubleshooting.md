@@ -6,11 +6,11 @@ Harald shows errors in the status bar at the bottom. The log has more: open `lat
 
 | What | Where |
 | --- | --- |
-| Worktrees | `herald/worktrees/` in the data folder |
-| Logs | `herald/logs/` in the data folder |
-| Recent projects | `herald/projects.json` in the data folder |
-| Settings for Claude Code, sockets and waiting events | `$XDG_RUNTIME_DIR/herald/`. If that variable isn't set, as on macOS, `herald-<uid>/` in the system's temporary folder (`$TMPDIR`, or `/tmp`) |
-| Sessions [without tmux](native.md) | `~/.herald/run/`, or the folder in `HERALD_STATE_DIR`. The files hold each session's name and first message |
+| Worktrees | `harald/worktrees/` in the data folder |
+| Logs | `harald/logs/` in the data folder |
+| Recent projects | `harald/projects.json` in the data folder |
+| Settings for Claude Code, sockets and waiting events | `$XDG_RUNTIME_DIR/harald/`. If that variable isn't set, as on macOS, `harald-<uid>/` in the system's temporary folder (`$TMPDIR`, or `/tmp`) |
+| Sessions [without tmux](native.md) | `~/.harald/run/`, or the folder in `HARALD_STATE_DIR`. The files hold each session's name and first message |
 
 The data folder is `~/Library/Application Support` on macOS. On Linux it is `$XDG_DATA_HOME`, or `~/.local/share` if that isn't set.
 

@@ -39,8 +39,8 @@ jobs:
           command -v tmux || brew install tmux
 
       # Uses the real Claude Code with a stand-in for its API, so no account.
-      - name: Walk through Herald
-        run: python3 scripts/drive/drive.py check --binary target/release/herald --shots shots
+      - name: Walk through Harald
+        run: python3 scripts/drive/drive.py check --binary target/release/harald --shots shots
 
       - name: Keep the pictures
         if: always()

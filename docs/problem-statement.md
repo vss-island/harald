@@ -1,4 +1,4 @@
-# herald: Problem Statement
+# harald: Problem Statement
 
 ## The Problem
 

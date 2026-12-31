@@ -1,24 +1,24 @@
 #!/usr/bin/env python3
-"""Run the real Herald and use it from a script: press keys, click, read the screen.
+"""Run the real Harald and use it from a script: press keys, click, read the screen.
 
-    drive.py start [folder]        start Herald in a folder (default: a new sample project)
+    drive.py start [folder]        start Harald in a folder (default: a new sample project)
     drive.py key C-g n Enter       press keys, by their tmux names
     drive.py type 'fix the bug'    type text
     drive.py click '+ New in'      click the first place that shows a text
     drive.py wait 'You said'       wait until a text shows (--gone: until it no longer does)
     drive.py screen                print the screen
     drive.py shot out.png          save a picture of the screen
-    drive.py restart               quit Herald as a crash would, and start it again
+    drive.py restart               quit Harald as a crash would, and start it again
     drive.py info                  show the folders in use, for looking inside
     drive.py stop                  end everything and delete the test's files
-    drive.py check [--shots DIR]   walk through Herald's main features by itself
+    drive.py check [--shots DIR]   walk through Harald's main features by itself
 
 Everything happens in a home folder of its own, so your sessions, settings and
 Claude account are never touched. Claude Code is the real one, talking to a
 stand-in for the API: see fake_api.py for the messages it understands.
 
 Several can run at once with --name. Needs tmux, which only serves as the
-terminal that Herald runs in; `start --backend tmux` picks Herald's own backend.
+terminal that Harald runs in; `start --backend tmux` picks Harald's own backend.
 """
 
 import argparse
@@ -110,8 +110,8 @@ class Drive:
             "HOME": str(home), "TERM": "xterm-256color", "LANG": "en_US.UTF-8", "SHELL": "/bin/sh",
             "PATH": f"{home}/bin:{os.environ['PATH']}",
             "XDG_RUNTIME_DIR": str(self.root / "r"), "TMPDIR": str(self.root / "t"),
-            "HERALD_STATE_DIR": str(self.root / "s"), "HERALD_BACKEND": state["backend"],
-            # Where Herald's own tmux sessions go with the tmux backend.
+            "HARALD_STATE_DIR": str(self.root / "s"), "HARALD_BACKEND": state["backend"],
+            # Where Harald's own tmux sessions go with the tmux backend.
             "TMUX_TMPDIR": str(self.root / "t"),
             "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{(self.root / 'port').read_text()}",
             "ANTHROPIC_AUTH_TOKEN": "stand-in",
@@ -144,7 +144,7 @@ class Drive:
         pids = []
         for server in (self.root / "tty", self.root / "t" / f"tmux-{os.getuid()}" / "default"):
             pids += self.output("tmux", "-S", str(server), "display", "-p", "#{pid}")
-        # Session hosts outlive Herald on purpose.
+        # Session hosts outlive Harald on purpose.
         pids += self.output("pgrep", "-f", f"__host {self.root}/s/")
         pids += self.output("pgrep", "-f", f"fake_api.py {self.root}/port")
         for pid in with_descendants({int(p) for p in pids}):
@@ -161,9 +161,9 @@ class Drive:
 
     @staticmethod
     def newest_binary():
-        built = [p for p in (REPO / "target").glob("*/herald") if p.is_file()]
+        built = [p for p in (REPO / "target").glob("*/harald") if p.is_file()]
         if not built:
-            raise Failure("Herald is not built: run `cargo build` first")
+            raise Failure("Harald is not built: run `cargo build` first")
         return max(built, key=lambda p: p.stat().st_mtime)
 
     # ── Using it ────────────────────────────────────────────────────
@@ -198,8 +198,8 @@ class Drive:
         return self.tmux("capture-pane", "-p", *(["-e", "-N"] if colors else []))
 
     def log(self, lines=15):
-        """The end of Herald's log, with the events it received and when."""
-        logs = sorted((self.root / "home").glob("**/herald/logs/herald-*.log"))
+        """The end of Harald's log, with the events it received and when."""
+        logs = sorted((self.root / "home").glob("**/harald/logs/harald-*.log"))
         return "\n".join(logs[-1].read_text().splitlines()[-lines:]) if logs else ""
 
     def shot(self, target):
@@ -237,7 +237,7 @@ class Drive:
 
     def tmux(self, *args, check=True, env=None):
         if not self.root.exists():
-            raise Failure("Herald is not running: run `start` first")
+            raise Failure("Harald is not running: run `start` first")
         env = dict(env or os.environ)
         env.pop("TMUX", None)
         out = subprocess.run(["tmux", "-u", "-S", str(self.root / "tty"), *args],
@@ -389,7 +389,7 @@ def main():
                 drive.start(args.folder, args.backend, args.size, args.binary)
             except Failure:
                 if drive.state_file.exists():
-                    print("Herald did not start properly. Run `stop` when done looking.",
+                    print("Harald did not start properly. Run `stop` when done looking.",
                           file=sys.stderr)
                 raise
             print(drive.screen())

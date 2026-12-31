@@ -13,7 +13,7 @@ pub struct QueueEntry {
     pub entered_at: Instant,
     /// The user has been in the session since, so it must not be opened for them.
     seen: bool,
-    /// When Herald may switch to the session.
+    /// When Harald may switch to the session.
     switch_after: Instant,
 }
 
@@ -24,7 +24,7 @@ pub struct QueueEntry {
 /// - Higher priority events replace lower ones
 /// - Entries persist until resolved (not cleared by focus)
 /// - Same-session errors debounced within 2 seconds
-/// - Herald switches to an entry once at most, and not within 5 seconds of an
+/// - Harald switches to an entry once at most, and not within 5 seconds of an
 ///   earlier entry of the session in the same priority tier
 /// - Stale entries (>5 min) can be manually dismissed
 pub struct AttentionQueue {
@@ -202,7 +202,7 @@ impl AttentionQueue {
         }
     }
 
-    /// Herald is taking the user to this session.
+    /// Harald is taking the user to this session.
     pub fn mark_switched(&mut self, session_id: &SessionId) {
         self.mark_switched_at(session_id, Instant::now());
     }

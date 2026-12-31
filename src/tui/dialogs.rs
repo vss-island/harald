@@ -593,7 +593,7 @@ mod tests {
 
     fn dialog() -> NewSessionDialog {
         let mut d = NewSessionDialog::default();
-        let known = ["/code/herald", "/code/website", "/work/api"];
+        let known = ["/code/harald", "/code/website", "/work/api"];
         d.open(known.map(PathBuf::from).to_vec(), Path::new("/code/website"));
         d.provider_names = vec!["Claude Code".into()];
         d.worktree_available = true;

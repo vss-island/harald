@@ -19,7 +19,7 @@ pub struct HookSetupContext<'a> {
 pub struct LaunchCommand {
     /// The shell command string to send to the tmux pane.
     pub command: String,
-    /// Program and arguments for a session Herald hosts itself. Run directly,
+    /// Program and arguments for a session Harald hosts itself. Run directly,
     /// without a shell.
     pub program: String,
     pub args: Vec<String>,
@@ -40,7 +40,7 @@ pub trait Provider: Send + Sync {
     fn launch_command(&self, ctx: &HookSetupContext) -> LaunchCommand;
 
     /// Write/install hook configuration so the provider sends events
-    /// to Herald's Unix socket. Blocking filesystem I/O.
+    /// to Harald's Unix socket. Blocking filesystem I/O.
     fn install_hooks(&self, ctx: &HookSetupContext) -> Result<()>;
 
     /// Clean up hook configuration when a session ends. Best-effort.

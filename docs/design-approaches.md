@@ -1,4 +1,4 @@
-# herald: Design Approaches
+# harald: Design Approaches
 
 ## What We're Building
 
@@ -21,7 +21,7 @@ The TUI app directly manages tmux sessions via the `tmux` CLI. Each Claude Code 
 
 ### How it works
 
-1. User launches `herald` which starts the ratatui TUI
+1. User launches `harald` which starts the ratatui TUI
 2. TUI creates a tmux session behind the scenes for each Claude Code instance
 3. Main area renders the content of the currently-focused tmux pane (via `tmux capture-pane`)
 4. Keyboard input in the main area is forwarded to the active tmux pane (via `tmux send-keys`)
@@ -32,7 +32,7 @@ The TUI app directly manages tmux sessions via the `tmux` CLI. Each Claude Code 
 
 ```
 ┌─────────────────────────────────────────────────────┐
-│  herald TUI (ratatui)                           │
+│  harald TUI (ratatui)                           │
 │                                                     │
 │  ┌───────────────────────────┐  ┌────────────────┐  │
 │  │                           │  │  Sessions       │  │
@@ -63,7 +63,7 @@ The TUI app directly manages tmux sessions via the `tmux` CLI. Each Claude Code 
          ▼
 ┌──────────────────────┐
 │  Unix Domain Socket  │
-│  /tmp/herald.sock│
+│  /tmp/harald.sock│
 └──────────────────────┘
 ```
 
@@ -94,7 +94,7 @@ The TUI app itself spawns Claude Code processes with pseudo-terminals (PTY). It 
 
 ### How it works
 
-1. User launches `herald`
+1. User launches `harald`
 2. For each session, the app forks and creates a PTY pair
 3. Claude Code runs in the child process attached to the slave PTY
 4. TUI reads from the master PTY and renders terminal output using a VT100 parser
@@ -105,7 +105,7 @@ The TUI app itself spawns Claude Code processes with pseudo-terminals (PTY). It 
 
 ```
 ┌─────────────────────────────────────────────────────┐
-│  herald TUI (ratatui)                           │
+│  harald TUI (ratatui)                           │
 │                                                     │
 │  ┌──────────────────┐  ┌──────────────────┐         │
 │  │ VT100 Parser     │  │ VT100 Parser     │  ...    │
@@ -148,14 +148,14 @@ The TUI app itself spawns Claude Code processes with pseudo-terminals (PTY). It 
 
 Two separate tools that communicate:
 
-1. **`herald-launch`** — A shell script/small binary that creates tmux sessions for Claude Code instances with the right hooks configured
-2. **`herald-dash`** — A ratatui TUI that reads events from the Unix socket, shows the sidebar, and lets you switch between tmux panes
+1. **`harald-launch`** — A shell script/small binary that creates tmux sessions for Claude Code instances with the right hooks configured
+2. **`harald-dash`** — A ratatui TUI that reads events from the Unix socket, shows the sidebar, and lets you switch between tmux panes
 
 ### How it works
 
-1. User runs `herald-launch "fix tests"` to spawn a session
+1. User runs `harald-launch "fix tests"` to spawn a session
 2. The launcher creates a tmux session, configures hooks, and registers with the dashboard
-3. User runs `herald-dash` to open the dashboard
+3. User runs `harald-dash` to open the dashboard
 4. Dashboard shows all registered sessions and their status
 5. Selecting a session runs `tmux attach` or similar to switch focus
 
@@ -164,7 +164,7 @@ Two separate tools that communicate:
 ```
 Terminal 1:                    Terminal 2 (or tmux pane):
 ┌────────────────────┐         ┌──────────────────────┐
-│ herald-dash    │         │ herald-launch    │
+│ harald-dash    │         │ harald-launch    │
 │                    │         │ "fix tests"          │
 │ Sessions:          │         └──────────┬───────────┘
 │  > fix-tests [err] │                    │

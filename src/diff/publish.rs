@@ -59,7 +59,7 @@ impl Plan {
             files: Vec::new(),
             skipped: 0,
             earlier_commits: Vec::new(),
-            target: Some("herald/x on github.com/a/b (public)".into()),
+            target: Some("harald/x on github.com/a/b (public)".into()),
             root: PathBuf::new(),
             branch: None,
             repo: None,
@@ -114,7 +114,7 @@ fn command(program: &str, dir: &Path) -> Command {
     unsafe {
         cmd.pre_exec(|| {
             // Without a terminal, a password prompt fails instead of drawing
-            // over Herald and waiting for an answer. This also puts the
+            // over Harald and waiting for an answer. This also puts the
             // command in its own process group.
             libc::setsid();
             Ok(())
@@ -350,7 +350,7 @@ async fn stage(root: &Path, index: Option<&Path>) -> Result<usize> {
         }
         cmd
     };
-    // Leave Herald's hooks as the last commit has them, even if the session
+    // Leave Harald's hooks as the last commit has them, even if the session
     // staged them. git fails on a pattern that matches nothing.
     let list_hooks = || async { run(git().args(["ls-files", "--", HOOK_SETTINGS])).await };
     let had_hooks = !list_hooks().await?.is_empty();
@@ -419,7 +419,7 @@ mod tests {
         sh(
             dir.path(),
             "git init -q --bare -b main remote.git; git remote add origin \"$PWD/remote.git\"
-             git push -q origin main; git worktree add -q -b herald/x wt HEAD",
+             git push -q origin main; git worktree add -q -b harald/x wt HEAD",
         );
         let wt = dir.path().join("wt");
         sh(
@@ -443,7 +443,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn commits_everything_except_herald_hooks() {
+    async fn commits_everything_except_harald_hooks() {
         let (_dir, wt) = worktree();
         // The session may have staged things, the hooks included.
         sh(&wt, "git add a.txt .claude");
@@ -518,7 +518,7 @@ mod tests {
         );
         let err = refusal(&wt, Step::Push).await;
         assert!(err.starts_with("Committed ") && err.contains("Nothing was pushed"), "{err}");
-        sh(&wt, "! git -C ../remote.git rev-parse --verify --quiet herald/x");
+        sh(&wt, "! git -C ../remote.git rev-parse --verify --quiet harald/x");
 
         // The commit is listed on the next look, and can then be pushed.
         let plan = prepare(&wt, "t", Step::Push).await.unwrap();
@@ -546,8 +546,8 @@ mod tests {
     async fn pushes_the_branch() {
         let (dir, wt) = worktree();
         let done = go(&wt, "t", Step::Push).await.unwrap();
-        assert!(done.starts_with("Committed ") && done.ends_with("Pushed herald/x"), "{done}");
-        let same = "test $(git rev-parse HEAD) = $(git -C ../remote.git rev-parse herald/x)";
+        assert!(done.starts_with("Committed ") && done.ends_with("Pushed harald/x"), "{done}");
+        let same = "test $(git rev-parse HEAD) = $(git -C ../remote.git rev-parse harald/x)";
         sh(&wt, same);
         // A clean session can still be pushed.
         go(&wt, "t", Step::Push).await.unwrap();
@@ -601,7 +601,7 @@ mod tests {
         let plan = prepare(&wt, "t", Step::Push).await.unwrap();
         assert_eq!(plan.earlier_commits, ["private"]);
         let remote = sh(dir.path(), "git remote get-url origin");
-        assert_eq!(plan.target.unwrap(), format!("herald/x on {}", remote.trim()));
+        assert_eq!(plan.target.unwrap(), format!("harald/x on {}", remote.trim()));
     }
 
     #[tokio::test]

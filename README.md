@@ -1,29 +1,29 @@
-# Herald
+# Harald
 
-<p align="center"><img src="docs/logo.png" width="352" alt="A stone king with a big teal beard on his throne, above the name Herald"></p>
+<p align="center"><img src="docs/logo.png" width="352" alt="A stone king with a big teal beard on his throne, above the name Harald"></p>
 
 A TUI session orchestrator for [Claude Code](https://docs.anthropic.com/en/docs/claude-code).
 
-Herald lets you run multiple Claude Code sessions from a single terminal. It monitors all sessions in real-time and automatically surfaces the one that needs your attention — a permission prompt, an error, or a completed task. You work on one thing while Herald watches the rest.
+Harald lets you run multiple Claude Code sessions from a single terminal. It monitors all sessions in real-time and automatically surfaces the one that needs your attention — a permission prompt, an error, or a completed task. You work on one thing while Harald watches the rest.
 
 ## Features
 
 - **Session management** — Launch and kill Claude Code sessions from a unified dashboard, with the keys you know from browser tabs
 - **Live sidebar** — See all sessions at a glance, grouped by project, with a symbol and color for each status (`◐` running, `●` needs input, `✗` error, `✓` done)
 - **Priority-based attention queue** — Errors surface first, then permission prompts, then completions
-- **Auto-switch** — When you're idle in the sidebar, Herald automatically brings the most critical session to the foreground, once per alert
+- **Auto-switch** — When you're idle in the sidebar, Harald automatically brings the most critical session to the foreground, once per alert
 - **Embedded terminal** — Interact directly with the active session; keystrokes are forwarded to Claude Code
 - **Changes view** — Review what a session has changed, comment on lines for Claude to act on, then commit, push and open a pull request
 - **Worktrees** — Give a session its own git worktree and branch, so that sessions don't edit the same files
-- **Session persistence** — Sessions run outside Herald, so they survive Herald restarts or crashes
-- **Event buffering** — If Herald goes down, hook events buffer to disk and are drained on restart
+- **Session persistence** — Sessions run outside Harald, so they survive Harald restarts or crashes
+- **Event buffering** — If Harald goes down, hook events buffer to disk and are drained on restart
 
 ## Prerequisites
 
 - **tmux** 3.0+ — `brew install tmux` (macOS) or `apt install tmux` (Linux). Not needed with the [native backend](docs/native.md)
 - **Claude Code** CLI — `claude` must be available in your PATH
-- **Python 3** — passes events from Claude Code to Herald
-- **Rust** 1.92+ — builds Herald when you install it
+- **Python 3** — passes events from Claude Code to Harald
+- **Rust** 1.92+ — builds Harald when you install it
 
 ## Quick Start
 
@@ -31,12 +31,12 @@ Herald lets you run multiple Claude Code sessions from a single terminal. It mon
 cargo install --git https://github.com/vss-island/harald
 
 cd ~/code/my-project
-herald
+harald
 ```
 
 Run the same install command again to update.
 
-Once Herald is running:
+Once Harald is running:
 
 1. Press **Ctrl+t**, as for a new browser tab. Claude Code starts right away in the current project, the one marked `+ ^T` in the sidebar (`^` means Ctrl).
 2. Type your first message. The session is named after it.
@@ -67,7 +67,7 @@ cd harald
 cargo build --release
 ```
 
-The binary is at `./target/release/herald`. To install it to your PATH:
+The binary is at `./target/release/harald`. To install it to your PATH:
 
 ```bash
 cargo install --path .
@@ -76,7 +76,7 @@ cargo install --path .
 ## Project Structure
 
 ```
-herald/
+harald/
 ├── src/
 │   ├── main.rs              # Entry point, terminal setup, event loop
 │   ├── app.rs               # App state, key handling, rendering
@@ -88,11 +88,11 @@ herald/
 │   ├── host/                # Native backend: background process, protocol, terminal screen
 │   └── tmux/                # tmux CLI wrappers
 ├── scripts/
-│   ├── herald-hook.py       # Hook script (Python, primary)
-│   ├── herald-hook.sh       # Hook script (Bash, fallback)
+│   ├── harald-hook.py       # Hook script (Python, primary)
+│   ├── harald-hook.sh       # Hook script (Bash, fallback)
 │   └── drive/               # Runs the real app from a script, for testing
 └── docs/                    # Documentation; SUMMARY.md is the menu of the website
-    ├── problem-statement.md  # Why Herald exists
+    ├── problem-statement.md  # Why Harald exists
     ├── spec.md               # Full technical specification
     └── design-approaches.md  # Architecture decision record
 ```

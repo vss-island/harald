@@ -2,14 +2,14 @@
 source: src/app.rs
 expression: output
 ---
-╭ herald ──────────────────────────────────────────────╮╭ Sessions (1) ────────╮
+╭ harald ──────────────────────────────────────────────╮╭ Sessions (1) ────────╮
 │                                                      ││ tmp ────────────── + │
 │                                                      ││ ○ test         ready │
-│                                                      ││ herald ──────── + ^T │
+│                                                      ││ harald ──────── + ^T │
 │                                                      ││                      │
 │ ╭ New Session ─────────────────────────────────────────────────────────────╮ │
 │ │ Project     Type to search, or a path like ~/code                        │ │
-│ │           ▌ herald  /code/herald                                         │ │
+│ │           ▌ harald  /code/harald                                         │ │
 │ │                                                                          │ │
 │ │                                                                          │ │
 │ │                                                                          │ │
@@ -25,4 +25,4 @@ expression: output
 │                                                      ││                      │
 │                                                      ││ + Other project…  ^N │
 ╰──────────────────────────────────────────────────────╯╰──────────────────────╯
- herald  NEW SESSION │ ✓ all clear │ ^Q quit  ^T new  ^W kill  v changes
+ harald  NEW SESSION │ ✓ all clear │ ^Q quit  ^T new  ^W kill  v changes

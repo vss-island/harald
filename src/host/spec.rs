@@ -6,10 +6,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-/// Everything the host needs to start a session, and everything Herald needs
+use crate::legacy;
+
+/// Everything the host needs to start a session, and everything Harald needs
 /// to show it again after a restart.
 ///
-/// Hosts outlive Herald upgrades, so files written by older versions must stay
+/// Hosts outlive Harald upgrades, so files written by older versions must stay
 /// readable: give every field added from now on `#[serde(default)]`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HostSpec {
@@ -114,19 +116,27 @@ impl HostPaths {
     }
 }
 
-/// Directory for hosted sessions: `$HERALD_STATE_DIR`, or `~/.herald/run`.
+/// Directory for hosted sessions: `$HARALD_STATE_DIR`, or `~/.harald/run`.
 ///
 /// This is not the runtime directory, because macOS clears old files out of
 /// `$TMPDIR` and a long-running session would become unreachable.
 pub fn state_dir() -> Result<PathBuf> {
-    if let Some(dir) = std::env::var_os("HERALD_STATE_DIR").filter(|d| !d.is_empty()) {
+    if let Some(dir) = legacy::env("STATE_DIR") {
         // The host runs in another directory, so it needs the full path.
-        return std::path::absolute(dir).context("reading HERALD_STATE_DIR");
+        return std::path::absolute(dir).context("reading HARALD_STATE_DIR");
     }
-    Ok(dirs::home_dir()
-        .context("no home directory for Herald's session files")?
-        .join(".herald")
-        .join("run"))
+    let home = dirs::home_dir().context("no home directory for Harald's session files")?;
+    Ok(home.join(".harald").join("run"))
+}
+
+/// Bring sessions that Herald hosts to where Harald looks for them.
+pub fn take_over_old_sessions() {
+    if legacy::env("STATE_DIR").is_some() {
+        return;
+    }
+    if let (Some(home), Ok(new)) = (dirs::home_dir(), state_dir()) {
+        legacy::move_folder(&home.join(legacy::STATE_FOLDER).join("run"), &new, false);
+    }
 }
 
 /// Specs of every session in `dir`, oldest first. Unreadable files are skipped.

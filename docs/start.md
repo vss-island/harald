@@ -13,10 +13,10 @@
 cargo install --git https://github.com/vss-island/harald
 ```
 
-This puts the program `herald` in the folder where Cargo installs programs, usually `~/.cargo/bin`. Run the same command again to update. The program, its settings file and its folders still have the project's earlier name, Herald. Start it in the Git repository you want to work on:
+This puts the program `harald` in the folder where Cargo installs programs, usually `~/.cargo/bin`. Run the same command again to update. Start it in the Git repository you want to work on:
 
 ```sh
-herald
+harald
 ```
 
 In a folder without a Git repository, Harald opens the last project you used. Press `Ctrl+n` there, choose the folder and press Enter. That starts your first session, so go on with step 2 below.
