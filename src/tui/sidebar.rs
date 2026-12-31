@@ -57,6 +57,8 @@ enum Row {
     Group(usize),
     Aside,
     Session(usize),
+    /// What was last said in a session, below it.
+    Preview(usize),
 }
 
 impl<'a> Sidebar<'a> {
@@ -112,15 +114,19 @@ impl<'a> Sidebar<'a> {
 
     /// The rows to draw in the list, with the selected session in sight.
     fn visible_rows(&self, list: Rect) -> Vec<Row> {
+        let session = |i: usize| {
+            let preview = self.sessions[i].preview().map(|_| Row::Preview(i));
+            [Some(Row::Session(i)), preview].into_iter().flatten()
+        };
         let mut rows = Vec::new();
         let mut next = 0;
         for (i, group) in self.groups.iter().enumerate() {
             rows.push(Row::Group(i));
-            rows.extend((next..next + group.sessions).map(Row::Session));
+            rows.extend((next..next + group.sessions).flat_map(session));
             next += group.sessions;
         }
+        rows.extend((next..self.sessions.len()).flat_map(session));
         let open = self.sessions.len();
-        rows.extend((next..open).map(Row::Session));
         if !self.aside.sessions.is_empty() {
             rows.push(Row::Aside);
             if self.aside.shown {
@@ -128,6 +134,10 @@ impl<'a> Sidebar<'a> {
             }
         }
         let height = list.height as usize;
+        if rows.len() > height {
+            // All sessions matter more than what they said.
+            rows.retain(|row| !matches!(row, Row::Preview(_)));
+        }
         let selected = rows.iter().position(|r| *r == Row::Session(self.selected_index));
         // Projects without sessions come last. Show them if there is room.
         let first = selected.map_or(0, |i| (i + 1).saturating_sub(height));
@@ -145,8 +155,8 @@ impl<'a> Sidebar<'a> {
         }
         self.visible_rows(list).get((at.y - list.y) as usize).map(|row| match *row {
             Row::Group(i) => SidebarTarget::Group(i),
+            Row::Session(i) | Row::Preview(i) => SidebarTarget::Session(i),
             Row::Aside => SidebarTarget::Aside,
-            Row::Session(i) => SidebarTarget::Session(i),
         })
     }
 }
@@ -188,6 +198,7 @@ impl<'a> Widget for Sidebar<'a> {
                     Widget::render(line, area, buf);
                 }
                 Row::Session(i) => self.render_session(i, area, buf),
+                Row::Preview(i) => self.render_preview(i, area, buf),
             }
         }
 
@@ -242,6 +253,25 @@ impl Sidebar<'_> {
             Span::styled(status, label),
         ]);
         Widget::render(line, area, buf);
+        self.mark_selected(index, area, buf);
+    }
+
+    /// What was last said in a session, or what it asks.
+    fn render_preview(&self, index: usize, area: Rect, buf: &mut Buffer) {
+        let session = self.sessions[index];
+        let marker = if self.active_session_id == Some(session.id.as_str()) { theme::MARKER } else { " " };
+        let text = session.preview().unwrap_or_default();
+        let line = Line::from(vec![
+            Span::styled(marker, Style::default().fg(ACCENT)),
+            Span::raw("  "),
+            // Below the name, and a space at the end.
+            Span::styled(shorten(&text, (area.width as usize).saturating_sub(4)), theme::dim()),
+        ]);
+        Widget::render(line, area, buf);
+        self.mark_selected(index, area, buf);
+    }
+
+    fn mark_selected(&self, index: usize, area: Rect, buf: &mut Buffer) {
         if index == self.selected_index {
             let background = if self.has_focus { theme::SELECTED } else { theme::BAR };
             theme::select(area, background, buf);
@@ -319,6 +349,7 @@ impl Look {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::model::Said;
     use crate::tui::test_helpers::*;
 
     #[test]
@@ -403,6 +434,26 @@ mod tests {
         // Scrolled so that the last session is in sight.
         assert_eq!(click(4, 7, 4), Some(SidebarTarget::Session(4)));
         assert_eq!(click(4, 7, 2), Some(SidebarTarget::Group(1)));
+    }
+
+    #[test]
+    fn the_last_message_is_below_the_name_if_there_is_room() {
+        let mut first = attention_session("s1", "add-cart", AttentionReason::Completed);
+        first.last_said = Some(Said::new(false, "I added the **cart** page and its tests"));
+        let mut second = running_session("s2", "fix-login");
+        second.last_said = Some(Said::new(true, "fix it"));
+        let third = running_session("s3", "quiet");
+        let sessions = [&first, &second, &third];
+        let widget = |selected| Sidebar::new(&sessions, Some("s1"), selected, true);
+        insta::assert_snapshot!(render_to_string(widget(1), 30, 7));
+
+        let click = |y| widget(0).target_at(Rect::new(0, 0, 30, 7), Position::new(5, y));
+        assert_eq!(click(2), Some(SidebarTarget::Session(0)));
+        assert_eq!(click(3), Some(SidebarTarget::Session(1)));
+        assert_eq!(click(5), Some(SidebarTarget::Session(2)));
+        // One row less, and every session still shows.
+        let output = render_to_string(widget(0), 30, 6);
+        assert!(output.contains("quiet") && !output.contains("cart page"), "{output}");
     }
 
     #[test]

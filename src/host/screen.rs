@@ -56,6 +56,13 @@ pub struct Screen {
     hidden: HiddenState,
 }
 
+/// A character on the screen, without the rest of its looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScreenChar {
+    pub char: char,
+    pub dim: bool,
+}
+
 impl Screen {
     pub fn new(cols: u16, rows: u16) -> Self {
         let replies = Replies::default();
@@ -151,6 +158,22 @@ impl Screen {
         if expired {
             self.parser.stop_sync(&mut self.term);
         }
+    }
+
+    /// The latest screen, however far the user has scrolled back.
+    pub fn rows(&mut self) -> Vec<Vec<ScreenChar>> {
+        self.flush_expired_sync();
+        let grid = self.term.grid();
+        let spacer = Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
+        (0..grid.screen_lines())
+            .map(|y| {
+                grid[Line(y as i32)]
+                    .into_iter()
+                    .filter(|cell| !cell.flags.intersects(spacer))
+                    .map(|cell| ScreenChar { char: cell.c, dim: cell.flags.contains(Flags::DIM) })
+                    .collect()
+            })
+            .collect()
     }
 
     pub fn render(&mut self, area: Rect, buf: &mut Buffer) {

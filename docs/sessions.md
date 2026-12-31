@@ -1,6 +1,6 @@
 # Sessions
 
-The sidebar groups sessions by project and shows one line for each. A count in its title, such as `● 1`, says how many sessions need input or have an error.
+The sidebar groups sessions by project and shows each with what was last said in it: your message, Claude's answer, or what it asks. When the list is too long for that, it shows only the names. A count in its title, such as `● 1`, says how many sessions need input or have an error.
 
 ## What each status means
 
@@ -38,6 +38,16 @@ When you are done with a session but may need it again, select it in the sidebar
 Press `S` or click **Set aside** to see these sessions, the latest first, each with its folder. There you can open one as usual, or press `s` to bring it back.
 
 A session comes back by itself when you send it a message, and when it asks for input, has an error or finishes a turn. You can therefore also set aside one that is still working. If it was already waiting for your answer, it still counts as needing attention.
+
+## Write to another session
+
+Press `Alt+r` in a session to answer another one without leaving it. A box opens at the bottom with what that session last said. Write your message and press `Enter`: Harald sends it, and you are back where you were. In the sidebar, `r` does the same for the selected session.
+
+- `Alt+r` picks the session with the latest news: one that has finished or asks something. `↑` and `↓` choose another.
+- `Esc` closes the box and keeps what you wrote, until you quit Harald.
+- A session that is working gets your message when Claude Code is ready for it.
+- A question with choices, such as a permission prompt, can't be answered from the box. `Tab` opens the session.
+- If the session's prompt already has text that you didn't send, Harald leaves it alone and says so.
 
 ## Choose where a session runs
 

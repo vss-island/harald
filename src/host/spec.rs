@@ -7,6 +7,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::legacy;
+use crate::session::model::Said;
 
 /// Everything the host needs to start a session, and everything Harald needs
 /// to show it again after a restart.
@@ -32,6 +33,9 @@ pub struct HostSpec {
     /// See `Session::unnamed`.
     #[serde(default)]
     pub unnamed: bool,
+    /// See `Session::last_said`.
+    #[serde(default)]
+    pub last_said: Option<Said>,
     /// See `Session::set_aside`.
     #[serde(default)]
     pub set_aside: Option<u64>,
@@ -197,13 +201,17 @@ mod tests {
             rows: 24,
             created_at: 1,
             unnamed: true,
+            last_said: None,
             set_aside: None,
         };
         spec.save(&path).unwrap();
         HostSpec::update(&path, |spec| spec.nickname = "fix-it".into()).unwrap();
         HostSpec::update(&path, |spec| spec.set_aside = Some(7)).unwrap();
+        let said = Said::new(false, " Done.\n");
+        HostSpec::update(&path, |spec| spec.last_said = Some(said.clone())).unwrap();
         let spec = HostSpec::load(&path).unwrap();
         assert_eq!((spec.nickname.as_str(), spec.set_aside), ("fix-it", Some(7)));
+        assert_eq!(spec.last_said, Some(said));
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 }

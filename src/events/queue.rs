@@ -276,6 +276,7 @@ mod tests {
             cwd: None,
             notification_type: None,
             prompt: None,
+            last_assistant_message: None,
         }
     }
 

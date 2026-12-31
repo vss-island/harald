@@ -69,6 +69,7 @@ Harald is a TUI session orchestrator that manages multiple concurrent Claude Cod
 | `src/tui/sidebar.rs` | Session list, grouped by project, with status-colored indicators |
 | `src/tui/theme.rs` | Colors, borders and key hints for the whole screen. Use these instead of picking colors |
 | `src/tui/logo.rs` | Harald on the empty screen, who marches now and then. His pictures are in `harald.txt`, one letter per pixel. `docs/logo.png` is a copy for the README |
+| `src/app/reply.rs`, `src/tui/reply.rs` | Writing to a session without opening it: sending, and the box |
 | `src/tui/dialogs.rs` | Text fields, and the dialog to start a session in another project |
 | `src/host/server.rs` | Background process that owns one session's terminal (`harald __host <spec>`) |
 | `src/host/client.rs` | Harald's connection to a host: launch, reconnect, input, kill |
@@ -98,12 +99,13 @@ Any → Error (on unrecoverable failure)
 
 ### Focus & Input Routing
 
-`App` uses a `Focus` enum (`Sidebar | MainArea | Dialog | Diff`) to route all keyboard input:
+`App` uses a `Focus` enum (`Sidebar | MainArea | Dialog | Diff | Reply`) to route all keyboard input:
 
-- **Sidebar** — session navigation (j/k/Enter), new session (Ctrl+T, or Ctrl+N to choose where), kill (Ctrl+W), dismiss (d), set aside (s, and S to show those), view changes (v), quit (Ctrl+Q)
-- **MainArea** — all keys forwarded to the session except `Ctrl+G` (return to sidebar), `Ctrl+T` or `Ctrl+\` (new session), and the keys that switch sessions (`Alt+}`, `Alt+{`, `Ctrl+PageDown`/`PageUp`, `Alt+1` to `9`)
+- **Sidebar** — session navigation (j/k/Enter), new session (Ctrl+T, or Ctrl+N to choose where), kill (Ctrl+W), dismiss (d), set aside (s, and S to show those), view changes (v), write to a session (r), quit (Ctrl+Q)
+- **MainArea** — all keys forwarded to the session except `Ctrl+G` (return to sidebar), `Ctrl+T` or `Ctrl+\` (new session), and the keys that switch sessions (`Alt+}`, `Alt+{`, `Ctrl+PageDown`/`PageUp`, `Alt+1` to `9`) or write to another one (`Alt+R`)
 - **Dialog** — text field editing with Tab for field cycling and path completion
 - **Diff** — view of a session's changes, drawn over the main area. Comments on lines can be put in the session's prompt
+- **Reply** — box to write to another session, drawn over the main area. The message goes into the prompt as pasted text, and Enter follows only once it shows there, so that it cannot answer a question
 
 ### Runtime Directory
 

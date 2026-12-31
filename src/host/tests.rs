@@ -29,6 +29,7 @@ fn spec(dir: &Path, program: &str, args: &[&str]) -> (HostSpec, HostPaths) {
         rows: 10,
         created_at: 1,
         unnamed: false,
+        last_said: None,
         set_aside: None,
     };
     spec.save(&paths.spec).unwrap();

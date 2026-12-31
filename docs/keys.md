@@ -14,6 +14,7 @@ The focus is on the sidebar when Harald starts. Many keys are the same as in a w
 | `1` to `9` | Open a session by its place in the list, without those set aside. `9` is the last one |
 | `Tab` | Switch to main area |
 | `v` | View the selected session's changes |
+| `r` | [Write to the selected session](sessions.md#write-to-another-session) without opening it |
 | `s` | Set the selected session [aside](sessions.md#set-a-session-aside), or bring it back |
 | `S` | Show or hide the sessions that are set aside |
 | `d` | Dismiss attention alert for selected session |
@@ -32,6 +33,16 @@ The sidebar groups sessions by project. The current project is that of the selec
 | `Enter` | Start the session |
 | `Esc` | Cancel |
 
+## Reply box
+
+| Key | Action |
+|-----|--------|
+| `Enter` | Send the message |
+| `↑` / `↓` | Write to another session. What you wrote is kept for the first one |
+| `PageUp` / `PageDown` | Scroll what the session said |
+| `Tab` | Open the session |
+| `Esc` | Close the box and keep what you wrote |
+
 ## Mouse
 
 Click a session to open it, a project's name to start one there, `+ Other project…` to choose another project, `Set aside` to show or hide those sessions, or a key's hint in the status bar to use it. In the changes view, click a line to select it and click it again to comment. The dialogs can be clicked too. Quitting and killing need the keyboard. Hold Shift (Option in iTerm2) to select text with the mouse.
@@ -45,6 +56,7 @@ Click a session to open it, a project's name to start one there, `+ Other projec
 | `Alt+Shift+]` / `Ctrl+PageDown` | Next session. Also works in the sidebar |
 | `Alt+Shift+[` / `Ctrl+PageUp` | Previous session. Also works in the sidebar |
 | `Alt+1` to `Alt+9` | Open a session by its place in the list. `Alt+9` is the last one |
+| `Alt+r` | [Write to another session](sessions.md#write-to-another-session) without leaving this one |
 | `PageUp` / `PageDown` | Scroll |
 | `Ctrl+s` | Put your [comments](changes.md#comment-on-a-line) in the prompt, when there are any |
 | Any other key | Forwarded to the active Claude Code session. That includes `Ctrl+w`, which deletes a word there, so kill a session from the sidebar |
@@ -58,4 +70,4 @@ On a Mac, Alt is the Option key. Until your terminal passes it on as Alt or Meta
 - **Terminal and iTerm2:** [set Option to act as Meta](https://code.claude.com/docs/en/terminal-config#enable-option-key-shortcuts-on-macos).
 - **Ghostty:** add `macos-option-as-alt = true` to its config, unless your keyboard layout is U.S., where that is the default.
 
-Without that, press `Ctrl+g` and then a number. The Terminal app also doesn't pass on `Ctrl+PageDown` and `Ctrl+PageUp`.
+Without that, press `Ctrl+g` and then a number or `r`. The Terminal app also doesn't pass on `Ctrl+PageDown` and `Ctrl+PageUp`.

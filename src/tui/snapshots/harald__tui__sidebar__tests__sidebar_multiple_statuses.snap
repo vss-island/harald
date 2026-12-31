@@ -6,9 +6,9 @@ expression: output
 │ ○ starting           ready │
 │ ◐ running          running │
 │▌● needs-input  needs input │
+│▌  Wants to use Edit        │
 │ ■ stopped          stopped │
 │ ✗ errored            error │
-│                            │
 │                            │
 │                            │
 │                            │

@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 
 use crate::legacy;
-use crate::provider::{HookSetupContext, LaunchCommand, Provider};
+use crate::host::screen::ScreenChar;
+use crate::provider::{HookSetupContext, LaunchCommand, PromptLine, Provider};
 
 /// Hook event names that Claude Code supports.
 const MANAGED_EVENTS: &[&str] = &[
@@ -40,6 +41,34 @@ impl Provider for ClaudeCodeProvider {
         // Hooks of an earlier version would report this session as another one.
         remove_hook_config(ctx.working_dir)?;
         write_hook_config(ctx)
+    }
+
+    fn prompt_line(&self, screen: &[Vec<ScreenChar>]) -> PromptLine {
+        // It is between two rules, unlike the choices of a question, which have
+        // the same arrow. The upper one can have a label in it.
+        let is_rule = |row: &[ScreenChar]| row.len() > 1 && row[..2].iter().all(|c| c.char == '─');
+        let Some(start) = (1..screen.len()).rev().find(|&i| {
+            screen[i].first().is_some_and(|c| c.char == '❯') && is_rule(&screen[i - 1])
+        }) else {
+            // The arrow of a long text is out of sight, and the upper rule says
+            // how many lines are above.
+            let long = screen.iter().any(|row| is_rule(row) && row.iter().any(|c| c.char == '↑'));
+            return if long { PromptLine::Text } else { PromptLine::Hidden };
+        };
+        let Some(length) = screen[start..].iter().position(|row| is_rule(row)) else {
+            return PromptLine::Hidden;
+        };
+        let rows = &screen[start..start + length];
+        let mut text = rows
+            .iter()
+            .enumerate()
+            .flat_map(|(i, row)| row.iter().skip(if i == 0 { 1 } else { 0 }))
+            .filter(|c| !c.char.is_whitespace());
+        // A suggestion is dim, except for its first letter under the cursor.
+        let Some(first) = text.next() else { return PromptLine::Empty };
+        let rest: Vec<_> = text.collect();
+        let suggestion = if rest.is_empty() { first.dim } else { rest.iter().all(|c| c.dim) };
+        if suggestion { PromptLine::Empty } else { PromptLine::Text }
     }
 
     fn cleanup_hooks(&self, ctx: &HookSetupContext) -> Result<()> {
@@ -217,6 +246,39 @@ mod tests {
         let cmd = ClaudeCodeProvider.launch_command(&ctx);
         assert_eq!(cmd.program, "claude");
         assert_eq!(cmd.args, ["--settings", "/run/s.settings"]);
+    }
+
+    #[test]
+    fn the_line_for_messages_is_found() {
+        // Text in brackets is dim.
+        let look = |screen: &str| {
+            let rows: Vec<Vec<ScreenChar>> = screen
+                .lines()
+                .map(|line| {
+                    let mut dim = false;
+                    line.chars()
+                        .filter_map(|char| {
+                            dim = (dim || char == '[') && char != ']';
+                            (!"[]".contains(char)).then_some(ScreenChar { char, dim })
+                        })
+                        .collect()
+                })
+                .collect();
+            ClaudeCodeProvider.prompt_line(&rows)
+        };
+        assert_eq!(look("● Hi\n────\n❯\u{a0}   \n────\n  ? for shortcuts"), PromptLine::Empty);
+        assert_eq!(look("── cart ──\n❯ \n────"), PromptLine::Empty);
+        assert_eq!(look("────\n❯ T[ry this]\n────"), PromptLine::Empty);
+        assert_eq!(look("────\n❯ [Try this]\n────"), PromptLine::Empty);
+        assert_eq!(look("────\n❯ a\n────"), PromptLine::Text);
+        assert_eq!(look("────\n❯ \n  more\n────"), PromptLine::Text);
+        assert_eq!(look("─── ↑ 5 more ───\n  the end\n────"), PromptLine::Text);
+        // An earlier message, and a question with choices.
+        assert_eq!(look("❯ hello\n\n● Hi"), PromptLine::Hidden);
+        assert_eq!(look("────\n Proceed?\n ❯ 1. Yes\n   2. No"), PromptLine::Hidden);
+        assert_eq!(look("────\n❯ 1. Yes\n  2. No"), PromptLine::Hidden);
+        assert_eq!(look("────\n! ls\n────"), PromptLine::Hidden);
+        assert_eq!(look(""), PromptLine::Hidden);
     }
 
     #[test]

@@ -1,0 +1,11 @@
+---
+source: src/tui/sidebar.rs
+expression: "render_to_string(widget(1), 30, 7)"
+---
+╭ Sessions (3) ──────────────╮
+│▌✓ add-cart            done │
+│▌  I added the cart page a… │
+│ ◐ fix-login        running │
+│   You: fix it              │
+│ ◐ quiet            running │
+╰────────────────────────────╯
