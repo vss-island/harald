@@ -47,6 +47,7 @@ Press `Alt+r` in a session to answer another one without leaving it. A box opens
 - `Esc` closes the box and keeps what you wrote, until you quit Harald.
 - A session that is working gets your message when Claude Code is ready for it.
 - A question with choices, such as a permission prompt, can't be answered from the box. `Tab` opens the session.
+- Commands such as `/compact` work too. Write them out in full: as in Claude Code, a part of a name runs the first command that matches, so `/cle` runs `/clear`. A message can't start with `!` or end with `\`, which mean something else in Claude Code's prompt.
 - If the session's prompt already has text that you didn't send, Harald leaves it alone and says so.
 
 ## Choose where a session runs

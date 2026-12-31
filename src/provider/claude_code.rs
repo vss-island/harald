@@ -65,10 +65,12 @@ impl Provider for ClaudeCodeProvider {
             .enumerate()
             .flat_map(|(i, row)| row.iter().skip(if i == 0 { 1 } else { 0 }))
             .filter(|c| !c.char.is_whitespace());
-        // A suggestion is dim, except for its first letter under the cursor.
+        // A suggestion is dim, except for its first letter under the cursor. After
+        // a letter that was typed, the cursor is on the next one.
         let Some(first) = text.next() else { return PromptLine::Empty };
         let rest: Vec<_> = text.collect();
-        let suggestion = if rest.is_empty() { first.dim } else { rest.iter().all(|c| c.dim) };
+        let suggestion = first.dim
+            || (first.cursor && !rest.is_empty() && rest.iter().all(|c| c.dim));
         if suggestion { PromptLine::Empty } else { PromptLine::Text }
     }
 
@@ -251,16 +253,20 @@ mod tests {
 
     #[test]
     fn the_line_for_messages_is_found() {
-        // Text in brackets is dim.
+        // Text in brackets is dim, and the cursor is on what follows a `|`.
         let look = |screen: &str| {
             let rows: Vec<Vec<ScreenChar>> = screen
                 .lines()
                 .map(|line| {
-                    let mut dim = false;
+                    let (mut dim, mut cursor) = (false, false);
                     line.chars()
                         .filter_map(|char| {
                             dim = (dim || char == '[') && char != ']';
-                            (!"[]".contains(char)).then_some(ScreenChar { char, dim })
+                            if "[]|".contains(char) {
+                                cursor |= char == '|';
+                                return None;
+                            }
+                            Some(ScreenChar { char, dim, cursor: std::mem::take(&mut cursor) })
                         })
                         .collect()
                 })
@@ -269,7 +275,9 @@ mod tests {
         };
         assert_eq!(look("● Hi\n────\n❯\u{a0}   \n────\n  ? for shortcuts"), PromptLine::Empty);
         assert_eq!(look("── cart ──\n❯ \n────"), PromptLine::Empty);
-        assert_eq!(look("────\n❯ T[ry this]\n────"), PromptLine::Empty);
+        assert_eq!(look("────\n❯ |T[ry this]\n────"), PromptLine::Empty);
+        assert_eq!(look("────\n❯ /[|clear]\n────"), PromptLine::Text);
+        assert_eq!(look("────\n❯ |a\n────"), PromptLine::Text);
         assert_eq!(look("────\n❯ [Try this]\n────"), PromptLine::Empty);
         assert_eq!(look("────\n❯ a\n────"), PromptLine::Text);
         assert_eq!(look("────\n❯ \n  more\n────"), PromptLine::Text);

@@ -61,6 +61,8 @@ pub struct Screen {
 pub struct ScreenChar {
     pub char: char,
     pub dim: bool,
+    /// The cursor is on it, whether the terminal or the program draws that.
+    pub cursor: bool,
 }
 
 impl Screen {
@@ -165,12 +167,20 @@ impl Screen {
         self.flush_expired_sync();
         let grid = self.term.grid();
         let spacer = Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
+        let at = grid.cursor.point;
         (0..grid.screen_lines())
             .map(|y| {
-                grid[Line(y as i32)]
+                let line = Line(y as i32);
+                grid[line]
                     .into_iter()
-                    .filter(|cell| !cell.flags.intersects(spacer))
-                    .map(|cell| ScreenChar { char: cell.c, dim: cell.flags.contains(Flags::DIM) })
+                    .enumerate()
+                    .filter(|(_, cell)| !cell.flags.intersects(spacer))
+                    .map(|(x, cell)| ScreenChar {
+                        char: cell.c,
+                        dim: cell.flags.contains(Flags::DIM),
+                        cursor: cell.flags.contains(Flags::INVERSE)
+                            || (at.line == line && at.column.0 == x),
+                    })
                     .collect()
             })
             .collect()

@@ -155,6 +155,12 @@ impl App {
             self.error = Some("Write a message first".to_string());
             return;
         }
+        // Both would leave the text in the prompt: Enter after a `\` starts a
+        // new line there, and a `!` turns the rest into a shell command.
+        if text.starts_with('!') || text.ends_with('\\') {
+            self.error = Some("A message can't start with ! or end with \\ here".to_string());
+            return;
+        }
         let problem = if self.has_ended(&id) {
             Some("has ended")
         } else {
@@ -194,11 +200,11 @@ impl App {
         let line = self.session_manager.prompt_line(&id);
         if !entered && line == PromptLine::Text {
             client.send_input(b"\r".to_vec());
-            self.session_manager.set_last_said(&id, Said::new(true, &text));
             if let Some(reply) = &mut self.reply {
                 reply.sending = Some(Sending { since: Instant::now(), entered: true });
             }
         } else if entered && line != PromptLine::Text {
+            self.session_manager.set_last_said(&id, Said::new(true, &text));
             self.reply = None;
             self.focus = self.focus_before_reply;
         } else if since.elapsed() > SEND_TIMEOUT {
@@ -339,7 +345,12 @@ mod tests {
         alt_r(&mut app).await;
         press(&mut app, KeyCode::Enter).await;
         assert_eq!(app.error.as_deref(), Some("Write a message first"));
-        press(&mut app, KeyCode::Char('a')).await;
+        for text in ["!ls", "a\\"] {
+            app.reply.as_mut().unwrap().input.set(text.into());
+            press(&mut app, KeyCode::Enter).await;
+            assert!(app.error.as_ref().unwrap().contains("can't start"), "{text}");
+        }
+        app.reply.as_mut().unwrap().input.set("a".into());
         press(&mut app, KeyCode::Enter).await;
         assert!(app.error.as_ref().unwrap().contains("has ended"));
         assert_eq!(app.reply.as_ref().unwrap().input.text, "a");
