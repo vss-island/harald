@@ -36,6 +36,21 @@ pub enum SessionStatus {
     Error { message: String },
 }
 
+impl SessionStatus {
+    /// Whether the session can't go on without an answer from the user.
+    pub fn waits_for_answer(&self) -> bool {
+        matches!(
+            self,
+            Self::NeedsAttention { reason: AttentionReason::PermissionPrompt { .. }, .. }
+        )
+    }
+
+    /// Whether the session still has something to finish.
+    pub fn is_in_a_turn(&self) -> bool {
+        matches!(self, Self::Running { .. }) || self.waits_for_answer()
+    }
+}
+
 /// Why a session needs human attention.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AttentionReason {

@@ -54,7 +54,7 @@ fn hook_transition(
             },
             since: Instant::now(),
         }),
-        HookEventName::PostToolUseFailure => Some(SessionStatus::NeedsAttention {
+        HookEventName::PostToolUseFailure | HookEventName::StopFailure => Some(SessionStatus::NeedsAttention {
             reason: AttentionReason::ToolError {
                 tool_name: tool_name.unwrap_or("").to_string(),
                 error: String::new(),

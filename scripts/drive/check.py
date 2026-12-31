@@ -227,6 +227,30 @@ def aside(d):
     wait_status(d, "old-work", "done")
 
 
+def aside_returns(d):
+    """A session set aside is not forgotten when it waits or runs into an error"""
+    new_session(d, "first")
+    say(d, "run: touch made")
+    d.wait("Do you want to proceed?")
+    d.wait("needs input")
+    sidebar(d)
+    d.key("s")
+    d.wait("Set aside (1)")
+    # Harald does not know after a restart that it waits, so it must be listed.
+    d.restart()
+    d.wait("Sessions (1)")
+    d.wait("Set aside", gone=True)
+
+    new_session(d, "second")
+    say(d, "fail: 3")
+    wait_status(d, "second", "running")
+    sidebar(d)
+    d.key("s")
+    d.wait("Set aside (1)")
+    d.wait("Sessions (2)")
+    wait_status(d, "second", "error")
+
+
 def changes(d):
     """The changes view shows new work, and comments on it reach Claude"""
     folder = Path(d.state()["folder"])
@@ -292,7 +316,7 @@ def publish(d):
 
 
 SCENARIOS = [march, conversation, permission, background, attention, crash, leftovers, tabs, aside,
-             changes, publish]
+             aside_returns, changes, publish]
 
 
 def git(d, *args):

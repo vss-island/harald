@@ -9,7 +9,7 @@ The sidebar groups sessions by project and shows one line for each. A count in i
 | `○ ready` | It waits for its first message, or Harald has just found it again and has no news from it yet |
 | `◐ running` | Claude Code is working |
 | `● needs input` | Claude Code waits for you, such as for permission to use a tool or for an answer to a question |
-| `✗ error` | A tool call failed. Claude Code may go on by itself, and the status is then `running` again |
+| `✗ error` | A tool call or a request to Claude failed. After a failed tool call, Claude Code may go on by itself, and the status is then `running` again |
 | `✓ done` | Claude Code has finished its turn |
 | `■ stopped` | You dismissed a finished turn, or the session has ended |
 
@@ -37,7 +37,7 @@ When you are done with a session but may need it again, select it in the sidebar
 
 Press `S` or click **Set aside** to see these sessions, the latest first, each with its folder. There you can open one as usual, or press `s` to bring it back.
 
-A session comes back by itself when you send it a message, and when it asks for input, has an error or finishes a turn. You can therefore also set aside one that is still working. If it was already waiting for your answer, it still counts as needing attention.
+A session comes back by itself when you send it a message, and when it asks for input, has an error, finishes a turn, or ends in the middle of one. You can therefore also set aside one that is still working. If it was already waiting for your answer, it still counts as needing attention, and is back in the list when you restart Harald.
 
 ## Choose where a session runs
 
