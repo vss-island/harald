@@ -3,12 +3,13 @@
 use crossterm::event::KeyCode;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
-use ratatui::widgets::{Block, Borders, Clear, Paragraph, Widget, Wrap};
+use ratatui::widgets::{Clear, Paragraph, Widget, Wrap};
 use tokio::task::AbortHandle;
 
-use super::dialogs::TextInput;
+use super::dialogs::{dialog_block, TextInput};
+use super::theme;
 use crate::diff::publish::{stopped, Log, Plan, Step};
 use crate::session::model::SessionId;
 
@@ -95,13 +96,14 @@ impl PublishDialog {
         })
     }
 
-    fn hint(&self) -> &'static str {
+    /// Keys on the bottom border, written as `key:action`.
+    fn hints(&self) -> &'static [&'static str] {
         match self.progress {
-            Progress::Editing => " Enter:continue  Up/Down:choose  Esc:cancel ",
-            Progress::Checking(_) => " Esc:cancel ",
-            Progress::Confirming(_) => " Enter:go ahead  Esc:cancel ",
-            Progress::Working(..) => " Esc:stop ",
-            Progress::Done(_) => " Enter:close ",
+            Progress::Editing => &["Enter:continue", "↑/↓:choose", "Esc:cancel"],
+            Progress::Checking(_) => &["Esc:cancel"],
+            Progress::Confirming(_) => &["Enter:go ahead", "Esc:cancel"],
+            Progress::Working(..) => &["Esc:stop"],
+            Progress::Done(_) => &["Enter:close"],
         }
     }
 
@@ -113,18 +115,15 @@ impl PublishDialog {
             return None;
         }
         if at.y == area.bottom() - 1 {
-            let column = at.x.checked_sub(area.x + 1)? as usize;
-            let mut start = 1;
-            for part in self.hint().trim().split("  ") {
-                if (start..start + part.len()).contains(&column) {
-                    return match part.split(':').next()? {
-                        "Enter" => Some(KeyCode::Enter),
-                        "Esc" => Some(KeyCode::Esc),
-                        _ => None,
-                    };
-                }
-                start += part.len() + 2;
-            }
+            // Behind the corner and a space.
+            let column = at.x.checked_sub(area.x + 2)? as usize;
+            let hints = self.hints();
+            let hint = hints[theme::hint_at(hints.iter().copied(), column)?];
+            return match hint.split(':').next()? {
+                "Enter" => Some(KeyCode::Enter),
+                "Esc" => Some(KeyCode::Esc),
+                _ => None,
+            };
         } else if let (Progress::Editing, Some(step)) =
             (&self.progress, at.y.checked_sub(area.y + 1 + STEPS_ROW))
         {
@@ -139,13 +138,7 @@ impl PublishDialog {
 impl Widget for &PublishDialog {
     fn render(self, area: Rect, buf: &mut Buffer) {
         let Some(area) = self.dialog_area(area) else { return };
-        let dim = Style::default().fg(Color::DarkGray);
-        let hint = self.hint();
-        let block = Block::default()
-            .title(" Publish Changes ")
-            .title_bottom(Line::styled(hint, dim))
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(Color::Cyan));
+        let block = dialog_block("Publish Changes", self.hints().iter().copied());
         let inner = block.inner(area);
         Widget::render(Clear, area, buf);
         Widget::render(block, area, buf);
@@ -155,25 +148,25 @@ impl Widget for &PublishDialog {
             Progress::Confirming(plan) => return render_plan(plan, inner, buf),
             Progress::Checking(_) => Some(("Checking…", Style::default())),
             Progress::Working(..) => Some(("Working…", Style::default())),
-            Progress::Done(Ok(m)) => Some((m.as_str(), Style::default().fg(Color::Green))),
-            Progress::Done(Err(m)) => Some((m.as_str(), Style::default().fg(Color::Red))),
+            Progress::Done(Ok(m)) => Some((m.as_str(), Style::default().fg(theme::DONE))),
+            Progress::Done(Err(m)) => Some((m.as_str(), Style::default().fg(theme::ERROR))),
         };
         if let Some((message, style)) = message {
             Paragraph::new(clean(message)).style(style).wrap(Wrap { trim: false }).render(inner, buf);
             return;
         }
 
-        let bold = Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD);
+        let bold = theme::accent();
         let row = |y: u16| Rect { y: inner.y + y, height: 1, ..inner }.intersection(inner);
         Line::styled(" Title:", bold).render(row(0), buf);
         self.title.render(Rect { x: inner.x + 1, width: inner.width - 2, ..row(1) }, buf);
         for (i, (_, label)) in STEPS.iter().enumerate() {
-            let (marker, style) = if i == self.step { ("▸", bold) } else { (" ", Style::default()) };
+            let (marker, style) = if i == self.step { (theme::MARKER, bold) } else { (" ", Style::default()) };
             Line::styled(format!(" {marker} {label}"), style).render(row(STEPS_ROW + i as u16), buf);
         }
         if self.busy {
             let warning = " The session is still working. Its files may change.";
-            Line::styled(warning, Style::default().fg(Color::Yellow)).render(row(7), buf);
+            Line::styled(warning, Style::default().fg(theme::WAITING)).render(row(7), buf);
         }
     }
 }
@@ -185,7 +178,7 @@ fn clean(text: &str) -> String {
 
 fn render_plan(plan: &Plan, area: Rect, buf: &mut Buffer) {
     let bold = Style::default().add_modifier(Modifier::BOLD);
-    let warning = Style::default().fg(Color::Yellow);
+    let warning = Style::default().fg(theme::WAITING);
     let plain = Style::default();
     let mut top = Vec::new();
     if let Some(target) = &plan.target {
@@ -286,8 +279,8 @@ mod tests {
         assert_eq!(click("Commit, push"), (None, Step::PullRequest));
         assert_eq!(click("Commit and push"), (None, Step::Push));
         assert_eq!(click("Title:"), (None, Step::Push));
-        assert_eq!(click("Enter:"), (Some(KeyCode::Enter), Step::Push));
-        assert_eq!(click("Up/Down"), (None, Step::Push));
+        assert_eq!(click("Enter"), (Some(KeyCode::Enter), Step::Push));
+        assert_eq!(click("↑/↓"), (None, Step::Push));
         assert_eq!(click("cancel"), (Some(KeyCode::Esc), Step::Push));
     }
 }

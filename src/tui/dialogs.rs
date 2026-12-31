@@ -6,9 +6,10 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
-use ratatui::widgets::{Block, Borders, Clear, Widget};
+use ratatui::widgets::{Block, Clear, Widget};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+use super::theme;
 use crate::projects::{folder_name, folders_starting_with, resolve_dir, short_path};
 
 /// A text input field with cursor position.
@@ -333,7 +334,7 @@ impl NewSessionDialog {
             width,
             height,
         };
-        let inner = Block::default().borders(Borders::ALL).inner(outer);
+        let inner = theme::block(true).inner(outer);
 
         let mut y = inner.y;
         let mut rows = |height: u16| {
@@ -366,9 +367,9 @@ impl NewSessionDialog {
         rows(1);
         let buttons = rows(1);
 
-        // Four more for the marker.
-        let places = spread(place, 3, &[HERE.width() + 4, WORKTREE.width() + 4]);
-        let names: Vec<_> = self.provider_names.iter().map(|n| n.width() + 4).collect();
+        // Two more for the marker.
+        let places = spread(place, 3, &[HERE.width() + 2, WORKTREE.width() + 2]);
+        let names: Vec<_> = self.provider_names.iter().map(|n| n.width() + 2).collect();
         let buttons =
             spread(buttons, 2, &[self.start_label().width(), self.cancel_label().width()]);
         DialogLayout {
@@ -386,14 +387,14 @@ impl NewSessionDialog {
         }
     }
 
-    fn hint(&self) -> String {
+    fn hints(&self) -> Vec<String> {
         let next = &self.key_labels.next_field;
         match self.active_field {
-            DialogField::Project => format!(" Up/Down:choose  {next}:options "),
+            DialogField::Project => ["↑/↓:choose".into(), format!("{next}:options")].into(),
             DialogField::Place | DialogField::Provider => {
-                format!(" Left/Right:change  {next}:next ")
+                ["←/→:change".into(), format!("{next}:next")].into()
             }
-            DialogField::Name => format!(" {next}:next "),
+            DialogField::Name => [format!("{next}:next")].into(),
         }
     }
 }
@@ -413,6 +414,18 @@ struct DialogLayout {
     cancel: Rect,
 }
 
+/// The box of a dialog, with its keys on the bottom border.
+pub(super) fn dialog_block<'a>(
+    title: &str,
+    hints: impl IntoIterator<Item = &'a str>,
+) -> Block<'static> {
+    let mut hints = theme::hints(hints);
+    hints.spans.insert(0, " ".into());
+    hints.spans.push(" ".into());
+    let title = Line::from(vec![" ".into(), theme::title(title), " ".into()]);
+    theme::block(true).title(title).title_bottom(hints)
+}
+
 /// Write one line of text into a rectangle.
 fn put(text: &str, rect: Rect, style: Style, buf: &mut Buffer) {
     if !rect.is_empty() {
@@ -424,15 +437,11 @@ impl Widget for &NewSessionDialog {
     fn render(self, area: Rect, buf: &mut Buffer) {
         let layout = self.layout(area);
         let plain = Style::default();
-        let dim = Style::default().fg(Color::DarkGray);
-        let bold = Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD);
+        let dim = theme::dim();
+        let bold = theme::accent();
 
         Widget::render(Clear, layout.outer, buf);
-        Block::default()
-            .title(" New Session ")
-            .title_bottom(Line::styled(self.hint(), dim))
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(Color::Cyan))
+        dialog_block("New Session", self.hints().iter().map(String::as_str))
             .render(layout.outer, buf);
 
         let label = |text: &str, field: DialogField, value: Rect, buf: &mut Buffer| {
@@ -461,7 +470,7 @@ impl Widget for &NewSessionDialog {
                 (true, false) => plain,
                 (false, _) => dim,
             };
-            put(&format!("({}) {text}", if chosen { '•' } else { ' ' }), rect, style, buf);
+            put(&format!("{} {text}", if chosen { '●' } else { '○' }), rect, style, buf);
         };
 
         label("Project", DialogField::Project, layout.query, buf);
@@ -494,8 +503,8 @@ impl Widget for &NewSessionDialog {
             put("Starting…", layout.start, bold, buf);
         } else {
             let button = Style::default().fg(Color::Black);
-            put(&self.start_label(), layout.start, button.bg(Color::Cyan), buf);
-            put(&self.cancel_label(), layout.cancel, button.bg(Color::Gray), buf);
+            put(&self.start_label(), layout.start, button.bg(theme::ACCENT), buf);
+            put(&self.cancel_label(), layout.cancel, button.bg(Color::Indexed(248)), buf);
         }
     }
 }
@@ -503,19 +512,25 @@ impl Widget for &NewSessionDialog {
 impl NewSessionDialog {
     fn render_choices(&self, layout: &DialogLayout, buf: &mut Buffer) {
         let area = layout.choices;
-        let dim = Style::default().fg(Color::DarkGray);
+        let dim = theme::dim();
         if self.choices.is_empty() {
             put("  No matching folder", area, dim, buf);
         }
         let visible = self.choices.iter().enumerate().skip(layout.first_choice);
         for (y, (i, path)) in (area.y..area.bottom()).zip(visible) {
             let row = Rect { y, height: 1, ..area };
-            let marker = if i == self.selected { '▸' } else { ' ' };
-            let name = printable(&format!("{marker} {}  ", folder_name(path)));
-            let (x, _) = buf.set_stringn(row.x, y, name, row.width as usize, Style::default());
-            put(&short_path(path), Rect { x, width: row.right() - x, ..row }, dim, buf);
+            let (marker, style) = if i == self.selected {
+                (theme::MARKER, Style::default().fg(Color::Indexed(255)))
+            } else {
+                (" ", Style::default())
+            };
+            put(marker, row, theme::accent(), buf);
+            let rest = Rect { x: row.x + 2, ..row }.intersection(row);
+            let name = printable(&format!("{}  ", folder_name(path)));
+            let (x, _) = buf.set_stringn(rest.x, y, name, rest.width as usize, style);
+            put(&short_path(path), Rect { x, width: row.right().saturating_sub(x), ..row }, dim, buf);
             if i == self.selected {
-                buf.set_style(row, Style::default().bg(Color::Indexed(238)));
+                buf.set_style(row, Style::default().bg(theme::SELECTED));
             }
         }
     }

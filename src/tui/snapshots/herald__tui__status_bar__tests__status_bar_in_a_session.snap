@@ -1,0 +1,5 @@
+---
+source: src/tui/status_bar.rs
+expression: output
+---
+ herald  TERMINAL │ ✓ all clear │ q quit  n new

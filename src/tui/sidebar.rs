@@ -2,17 +2,11 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, List, ListItem, Widget};
+use ratatui::widgets::Widget;
 use unicode_width::UnicodeWidthStr;
 
+use super::theme::{self, ACCENT, DIM};
 use crate::session::model::{AttentionReason, Session, SessionStatus};
-
-// Color palette
-const BLUE: Color = Color::Rgb(100, 149, 237); // Cornflower blue
-const RED: Color = Color::Rgb(255, 85, 85); // Bright red
-const GREEN: Color = Color::Rgb(80, 200, 120); // Emerald green
-const DIM: Color = Color::Rgb(100, 100, 100); // Dim gray
-const CYAN: Color = Color::Cyan;
 
 /// Sidebar widget showing all sessions with status.
 pub struct Sidebar<'a> {
@@ -80,7 +74,7 @@ impl<'a> Sidebar<'a> {
 
     /// The area for sessions and the one for the button.
     fn split_rows(&self, area: Rect) -> (Rect, Rect) {
-        let inner = Block::default().borders(Borders::ALL).inner(area);
+        let inner = theme::block(false).inner(area);
         // Sessions matter more if there is no room for both.
         let height = (self.button.is_some() && inner.height > 3) as u16;
         let list = Rect { height: inner.height - height, ..inner };
@@ -122,145 +116,36 @@ impl<'a> Sidebar<'a> {
 
 impl<'a> Widget for Sidebar<'a> {
     fn render(self, area: Rect, buf: &mut Buffer) {
-        let title = format!(" Sessions ({}) ", self.sessions.len());
-
-        // Count sessions needing attention for border color
-        let attention_count = self
-            .sessions
-            .iter()
-            .filter(|s| matches!(s.status, SessionStatus::NeedsAttention { .. }))
-            .count();
-
-        let border_color = if attention_count > 0 {
-            RED
-        } else if self.has_focus {
-            CYAN
-        } else {
-            DIM
+        let title = Line::from(vec![
+            " ".into(),
+            theme::title("Sessions"),
+            Span::styled(format!(" ({}) ", self.sessions.len()), theme::dim()),
+        ]);
+        let mut block = theme::block(self.has_focus).title(title);
+        // How many sessions can't go on by themselves, as the most urgent looks.
+        let waiting = || {
+            self.sessions.iter().map(|s| Look::of(&s.status)).filter(|look| look.urgency > 0)
         };
-
-        let block = Block::default()
-            .title(title)
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(border_color));
+        if let Some(look) = waiting().max_by_key(|look| look.urgency) {
+            let count = format!(" {} {} ", look.symbol, waiting().count());
+            let style = Style::default().fg(look.color).add_modifier(Modifier::BOLD);
+            block = block.title(Line::styled(count, style).right_aligned());
+        }
 
         let (list_area, button_area) = self.split_rows(area);
         Widget::render(block, area, buf);
 
-        let indent = if self.groups.is_empty() { "" } else { " " };
-        let items: Vec<ListItem> = self
-            .visible_rows(list_area)
-            .into_iter()
-            .map(|row| {
-                let i = match row {
-                    Row::Group(i) => return ListItem::new(self.heading(i, list_area.width)),
-                    Row::Session(i) => i,
-                };
-                let session = self.sessions[i];
-                let is_active = self
-                    .active_session_id
-                    .is_some_and(|id| id == session.id.as_str());
-                let is_selected = i == self.selected_index;
-
-                let (indicator, session_color) = session_style(&session.status);
-
-                // Background for selected item — bright enough to be clearly visible
-                let bg = if is_selected && self.has_focus {
-                    Some(Color::Rgb(60, 60, 90))
-                } else if is_selected {
-                    Some(Color::Rgb(50, 50, 70))
-                } else {
-                    None
-                };
-
-                let name_style = {
-                    let mut s = Style::default().fg(session_color);
-                    if is_active {
-                        s = s.add_modifier(Modifier::BOLD);
-                    }
-                    if let Some(bg) = bg {
-                        s = s.bg(bg);
-                    }
-                    s
-                };
-
-                let indicator_style = {
-                    let mut s = Style::default().fg(session_color);
-                    if let Some(bg) = bg {
-                        s = s.bg(bg);
-                    }
-                    s
-                };
-
-                let label = session.status_label();
-                let label_color = match &session.status {
-                    SessionStatus::NeedsAttention { reason, .. } => match reason {
-                        AttentionReason::ToolError { .. }
-                        | AttentionReason::PermissionPrompt { .. } => RED,
-                        AttentionReason::Completed => GREEN,
-                    },
-                    SessionStatus::Running { .. } => BLUE,
-                    SessionStatus::Error { .. } => RED,
-                    _ => DIM,
-                };
-                let label_style = {
-                    let mut s = Style::default().fg(label_color);
-                    if matches!(
-                        session.status,
-                        SessionStatus::NeedsAttention {
-                            reason: AttentionReason::PermissionPrompt { .. }
-                                | AttentionReason::ToolError { .. },
-                            ..
-                        }
-                    ) {
-                        s = s.add_modifier(Modifier::BOLD);
-                    }
-                    if let Some(bg) = bg {
-                        s = s.bg(bg);
-                    }
-                    s
-                };
-
-                let active_marker = if is_active { "▸" } else { " " };
-                let marker_style = {
-                    let mut s = Style::default().fg(CYAN);
-                    if let Some(bg) = bg {
-                        s = s.bg(bg);
-                    }
-                    s
-                };
-
-                let pad_style = {
-                    let mut s = Style::default();
-                    if let Some(bg) = bg {
-                        s = s.bg(bg);
-                    }
-                    s
-                };
-
-                let indicator = format!("{indicator} ");
-                let label = format!("[{label}]");
-                let rest =
-                    indent.width() + active_marker.width() + indicator.width() + 1 + label.width();
-                let room = (list_area.width as usize).saturating_sub(rest);
-                let line = Line::from(vec![
-                    Span::styled(indent, pad_style),
-                    Span::styled(active_marker, marker_style),
-                    Span::styled(indicator, indicator_style),
-                    Span::styled(shorten(&session.nickname, room), name_style),
-                    Span::styled(" ", pad_style),
-                    Span::styled(label, label_style),
-                ]);
-
-                ListItem::new(line)
-            })
-            .collect();
-
-        Widget::render(List::new(items), list_area, buf);
+        for (y, row) in (list_area.y..list_area.bottom()).zip(self.visible_rows(list_area)) {
+            let area = Rect { y, height: 1, ..list_area };
+            match row {
+                Row::Group(i) => Widget::render(self.heading(i, area.width), area, buf),
+                Row::Session(i) => self.render_session(i, area, buf),
+            }
+        }
 
         if let Some((label, key)) = self.button.filter(|_| !button_area.is_empty()) {
-            let style = Style::default().fg(CYAN);
-            Widget::render(spread(label, style, key, button_area.width), button_area, buf);
+            let style = Style::default().fg(ACCENT);
+            Widget::render(spread(label, style, ' ', key, button_area.width), button_area, buf);
         }
     }
 }
@@ -268,9 +153,47 @@ impl<'a> Widget for Sidebar<'a> {
 impl Sidebar<'_> {
     fn heading(&self, index: usize, width: u16) -> Line<'static> {
         let group = &self.groups[index];
-        let color = if group.current { CYAN } else { Color::Gray };
+        let color = if group.current { ACCENT } else { Color::Reset };
         let style = Style::default().fg(color).add_modifier(Modifier::BOLD);
-        spread(&group.name, style, &group.action, width)
+        spread(&group.name, style, '─', &group.action, width)
+    }
+
+    /// A session with its status at the end of the row.
+    fn render_session(&self, index: usize, area: Rect, buf: &mut Buffer) {
+        let session = self.sessions[index];
+        let is_active = self.active_session_id == Some(session.id.as_str());
+        let look = Look::of(&session.status);
+        let color = Style::default().fg(look.color);
+
+        let mut name = Style::default();
+        if index == self.selected_index {
+            let background = if self.has_focus { theme::SELECTED } else { theme::BAR };
+            buf.set_style(area, Style::default().bg(background));
+            // Also readable if the terminal's own colors are dark on light.
+            name = name.fg(Color::Indexed(255));
+        }
+        let mut label = color;
+        if look.urgency > 0 {
+            label = label.add_modifier(Modifier::BOLD);
+        }
+        if is_active {
+            name = name.add_modifier(Modifier::BOLD);
+        }
+
+        let marker = if is_active { theme::MARKER } else { " " };
+        let status = session.status_label();
+        // Marker, symbol, and a space after the symbol, name and status.
+        let room = (area.width as usize).saturating_sub(5 + status.width());
+        let shown = shorten(&session.nickname, room);
+        let gap = " ".repeat(room.saturating_sub(shown.width()) + 1);
+        let line = Line::from(vec![
+            Span::styled(marker, Style::default().fg(ACCENT)),
+            Span::styled(format!("{} ", look.symbol), color),
+            Span::styled(shown, name),
+            Span::raw(gap),
+            Span::styled(status, label),
+        ]);
+        Widget::render(line, area, buf);
     }
 }
 
@@ -293,31 +216,45 @@ fn shorten(text: &str, room: usize) -> String {
     text + "…"
 }
 
-/// A line with a label on the left and something short on the right. A long
-/// label is cut off.
-fn spread(label: &str, style: Style, end: &str, width: u16) -> Line<'static> {
+/// A line with a label on the left and something short on the right, with `fill`
+/// between them. A long label is cut off.
+fn spread(label: &str, style: Style, fill: char, end: &str, width: u16) -> Line<'static> {
     let room = (width as usize).saturating_sub(end.width() + 3);
     let shown = shorten(label, room);
-    let gap = " ".repeat(room - shown.width() + 1);
+    let gap = match room - shown.width() {
+        0 => " ".to_string(),
+        n => format!(" {} ", fill.to_string().repeat(n - 1)),
+    };
     Line::from(vec![
         Span::raw(" "),
         Span::styled(shown, style),
-        Span::raw(gap),
+        Span::styled(gap, Style::default().fg(theme::BORDER)),
         Span::styled(end.to_string(), Style::default().fg(DIM)),
     ])
 }
 
-fn session_style(status: &SessionStatus) -> (&'static str, Color) {
-    match status {
-        SessionStatus::Starting => ("○", DIM),
-        SessionStatus::Running { .. } => ("◐", BLUE),
-        SessionStatus::NeedsAttention { reason, .. } => match reason {
-            AttentionReason::ToolError { .. } => ("●", RED),
-            AttentionReason::PermissionPrompt { .. } => ("●", RED),
-            AttentionReason::Completed => ("✓", GREEN),
-        },
-        SessionStatus::Stopped => ("✓", GREEN),
-        SessionStatus::Error { .. } => ("✗", RED),
+/// How a status is shown. The symbols differ, so that it can be told without
+/// seeing colors.
+struct Look {
+    symbol: &'static str,
+    color: Color,
+    urgency: u8,
+}
+
+impl Look {
+    fn of(status: &SessionStatus) -> Self {
+        let (symbol, color, urgency) = match status {
+            SessionStatus::Starting => ("○", DIM, 0),
+            SessionStatus::Running { .. } => ("◐", theme::RUNNING, 0),
+            SessionStatus::NeedsAttention { reason, .. } => match reason {
+                AttentionReason::ToolError { .. } => ("✗", theme::ERROR, 2),
+                AttentionReason::PermissionPrompt { .. } => ("●", theme::WAITING, 1),
+                AttentionReason::Completed => ("✓", theme::DONE, 0),
+            },
+            SessionStatus::Stopped => ("■", DIM, 0),
+            SessionStatus::Error { .. } => ("✗", theme::ERROR, 2),
+        };
+        Self { symbol, color, urgency }
     }
 }
 
@@ -419,8 +356,8 @@ mod tests {
         let sessions: Vec<&Session> = vec![&s];
         for width in 20..60 {
             let output = render_to_string(Sidebar::new(&sessions, None, 0, true), width, 5);
-            assert!(output.contains("[needs input]"), "{output}");
-            assert_eq!(output.contains("write-the-checkout-page-again"), width >= 48, "{output}");
+            assert!(output.contains(" needs input"), "{output}");
+            assert_eq!(output.contains("write-the-checkout-page-again"), width >= 47, "{output}");
         }
     }
 
@@ -433,7 +370,7 @@ mod tests {
         let sessions: Vec<&Session> = vec![&s];
         for width in 20..70 {
             let output = render_to_string(Sidebar::new(&sessions, None, 0, true), width, 5);
-            assert!(output.contains("[running]"), "{output}");
+            assert!(output.contains(" running"), "{output}");
         }
     }
 
@@ -441,24 +378,38 @@ mod tests {
     fn headings_with_emoji_fit_any_width() {
         for name in ["❤️", "a❤️b❤️", "👨‍👩‍👧 family"] {
             for width in 8..30 {
-                assert_eq!(spread(name, Style::default(), "+ n", width).width(), width as usize - 1);
+                assert_eq!(spread(name, Style::default(), '─', "+ n", width).width(), width as usize - 1);
             }
         }
     }
 
     #[test]
-    fn sidebar_attention_border_is_red() {
-        let s = attention_session("s1", "alert", AttentionReason::ToolError {
+    fn the_most_urgent_status_is_in_the_title() {
+        let done = attention_session("s1", "fine", AttentionReason::Completed);
+        let running = running_session("s2", "busy");
+        let failed = attention_session("s3", "alert", AttentionReason::ToolError {
             tool_name: "Bash".into(),
             error: "fail".into(),
         });
-        let sessions: Vec<&Session> = vec![&s];
-        let widget = Sidebar::new(&sessions, None, 0, true);
-        let area = Rect::new(0, 0, 30, 8);
-        let mut buf = ratatui::buffer::Buffer::empty(area);
-        widget.render(area, &mut buf);
-        // Border top-left corner should be RED
-        let corner = buf.cell((0, 0)).unwrap();
-        assert_eq!(corner.fg, RED);
+        let asking = attention_session("s4", "ask", AttentionReason::PermissionPrompt {
+            tool_name: "Bash".into(),
+            tool_use_id: None,
+        });
+        let title = |sessions: &[&Session]| {
+            let output = render_to_string(Sidebar::new(sessions, None, 0, true), 30, 8);
+            output.lines().next().unwrap().to_string()
+        };
+        assert!(title(&[&done, &running]).ends_with("──╮"));
+        assert!(title(&[&done, &asking]).ends_with(" ● 1 ╮"));
+        assert!(title(&[&asking, &failed]).ends_with(" ✗ 2 ╮"));
+    }
+
+    #[test]
+    fn the_whole_row_of_the_selected_session_is_marked() {
+        let s = running_session("s1", "a");
+        let area = Rect::new(0, 0, 30, 5);
+        let mut buf = Buffer::empty(area);
+        Sidebar::new(&[&s], None, 0, true).render(area, &mut buf);
+        assert!((1..29).all(|x| buf[(x, 1)].bg == theme::SELECTED));
     }
 }

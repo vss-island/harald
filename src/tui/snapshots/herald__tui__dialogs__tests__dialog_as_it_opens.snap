@@ -7,17 +7,17 @@ expression: "render_to_string(&dialog(), 80, 24)"
 
 
 
-  ┌ New Session ─────────────────────────────────────────────────────────────┐
+  ╭ New Session ─────────────────────────────────────────────────────────────╮
   │ Project     Type to search, or a path like ~/code                        │
   │             herald  /code/herald                                         │
-  │           ▸ website  /code/website                                       │
+  │           ▌ website  /code/website                                       │
   │             api  /work/api                                               │
   │                                                                          │
   │                                                                          │
   │                                                                          │
   │                                                                          │
-  │ Run in    (•) This folder   ( ) New worktree                             │
+  │ Run in    ● This folder   ○ New worktree                                 │
   │ Name      Taken from your first message                                  │
   │                                                                          │
   │  Start (Enter)    Cancel (Esc)                                           │
-  └ Up/Down:choose  Tab:options ─────────────────────────────────────────────┘
+  ╰ ↑/↓ choose  Tab options ─────────────────────────────────────────────────╯

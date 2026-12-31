@@ -2,14 +2,16 @@
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
-use ratatui::widgets::{Block, Borders, Widget};
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::Widget;
 
 use super::comment::{Anchor, Comment};
 use super::load::{LoadedDiff, Scope};
 use super::parse::{Diff, DiffLine, FileStatus, LineKind};
 use crate::session::model::SessionId;
 use crate::tui::dialogs::TextInput;
+use crate::tui::theme;
 
 /// Width of one line number column.
 const NUMBER_WIDTH: usize = 5;
@@ -248,8 +250,8 @@ impl DiffView {
         self.comments
     }
 
-    fn title(&self) -> String {
-        let mut title = format!(" {} — ", self.session_name);
+    fn title(&self) -> Line<'static> {
+        let mut title = String::new();
         match (&self.content, self.scope) {
             (Content::Loaded(l), Scope::Uncommitted) if l.base == "last commit" => {
                 title.push_str("uncommitted changes");
@@ -261,29 +263,31 @@ impl DiffView {
             (_, Scope::Uncommitted) => title.push_str("uncommitted changes"),
             (_, Scope::Branch) => title.push_str("branch changes"),
         }
+        let mut counts = Vec::new();
+        // What comes after the counts.
+        let mut rest = String::new();
         if let Some(diff) = self.diff().filter(|d| !d.files.is_empty()) {
             let files = diff.files.len();
-            title.push_str(&format!(
-                " — {} file{} +{} -{}",
-                files,
-                if files == 1 { "" } else { "s" },
-                diff.added(),
-                diff.removed()
-            ));
+            title.push_str(&format!(" · {files} file{}", if files == 1 { "" } else { "s" }));
+            counts = change_counts(diff.added(), diff.removed());
             if diff.truncated {
-                title.push_str(" (too large, cut off)");
+                rest.push_str(" (too large, cut off)");
             }
         }
         match self.comments.len() {
             0 => {}
-            1 => title.push_str(" — 1 comment"),
-            n => title.push_str(&format!(" — {n} comments")),
+            1 => rest.push_str(" · 1 comment"),
+            n => rest.push_str(&format!(" · {n} comments")),
         }
         if let Content::Loaded(LoadedDiff { skipped: 1.., .. }) = &self.content {
-            title.push_str(" (some new files or folders not shown)");
+            rest.push_str(" (some new files or folders not shown)");
         }
-        title.push(' ');
-        title
+        rest.push(' ');
+        let name = theme::title(format!(" {}", self.session_name));
+        let mut spans = vec![name, Span::styled(format!("{}{title}", theme::DOT), theme::dim())];
+        spans.extend(counts);
+        spans.push(Span::styled(rest, theme::dim()));
+        Line::from(spans)
     }
 
     /// Tell the view how much room it has.
@@ -296,10 +300,7 @@ impl DiffView {
     }
 
     pub fn render(&self, area: Rect, buf: &mut Buffer) {
-        let block = Block::default()
-            .title(self.title())
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(Color::DarkGray));
+        let block = theme::block(true).title(self.title());
         let inner = block.inner(area);
         Widget::render(block, area, buf);
         self.render_comment(area, buf);
@@ -312,7 +313,7 @@ impl DiffView {
         };
         if let Some(message) = message {
             for (y, line) in (inner.y..inner.bottom()).zip(message.lines()) {
-                let style = Style::default().fg(Color::DarkGray);
+                let style = theme::dim();
                 buf.set_stringn(inner.x, y, line, inner.width as usize, style);
             }
             return;
@@ -323,10 +324,10 @@ impl DiffView {
             let row = Rect { y, height: 1, ..inner };
             render_line(diff, line, row, buf);
             if row.width > 0 && self.comment_at(i).is_some() {
-                buf.set_string(row.x, y, "●", Style::default().fg(Color::Yellow));
+                buf.set_string(row.x, y, "●", Style::default().fg(theme::WAITING));
             }
             if i == self.cursor {
-                buf.set_style(row, Style::default().bg(Color::Indexed(238)));
+                buf.set_style(row, Style::default().bg(theme::SELECTED));
             }
         }
     }
@@ -341,7 +342,7 @@ impl DiffView {
             return;
         }
         let (x, y) = (area.x + 2, area.bottom() - 1);
-        let label = Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD);
+        let label = Style::default().fg(theme::WAITING).add_modifier(Modifier::BOLD);
         if let Some((_, input)) = &self.editing {
             let (x, _) = buf.set_stringn(x, y, " Comment: ", width, label);
             input.render(Rect { x, y, width: area.right() - 2 - x, height: 1 }, buf);
@@ -351,41 +352,55 @@ impl DiffView {
     }
 }
 
+/// Lines added and removed.
+fn change_counts(added: usize, removed: usize) -> Vec<Span<'static>> {
+    vec![
+        Span::styled(format!(" +{added}"), Style::default().fg(theme::DONE)),
+        Span::styled(format!(" -{removed}"), Style::default().fg(theme::ERROR)),
+    ]
+}
+
 fn render_line(diff: &Diff, line: &DiffLine, row: Rect, buf: &mut Buffer) {
     let width = row.width as usize;
-    let dim = Style::default().fg(Color::DarkGray);
+    let dim = theme::dim();
     if let LineKind::File(index) = line.kind {
         let file = &diff.files[index];
         let (label, color) = match file.status {
-            FileStatus::Modified => ("changed", Color::Yellow),
-            FileStatus::Added => ("new", Color::Green),
-            FileStatus::Deleted => ("deleted", Color::Red),
-            FileStatus::Renamed => ("renamed", Color::Cyan),
+            FileStatus::Modified => ("changed", theme::WAITING),
+            FileStatus::Added => ("new", theme::DONE),
+            FileStatus::Deleted => ("deleted", theme::ERROR),
+            FileStatus::Renamed => ("renamed", theme::ACCENT),
         };
         let name = match &file.old_path {
             Some(old) => format!("{old} → {}", file.path),
             None => file.path.clone(),
         };
-        let counts = format!("  {label} +{} -{}", file.added, file.removed);
-        let room = width.saturating_sub(counts.len());
+        let mut details = vec![Span::styled(format!("  {label}"), Style::default().fg(color))];
+        details.extend(change_counts(file.added, file.removed));
+        let details = Line::from(details);
+        let room = width.saturating_sub(details.width());
         let bold = Style::default().add_modifier(Modifier::BOLD);
         // File names may hold line breaks and other control characters.
         let name: String = name.chars().filter(|c| !c.is_control()).collect();
         let (x, y) = buf.set_stringn(row.x, row.y, name, room, bold);
-        buf.set_stringn(x, y, counts, (row.right() - x) as usize, Style::default().fg(color));
+        let (x, y) = buf.set_line(x, y, &details, row.right() - x);
+        // A line to the end sets the files apart.
+        let rest = (row.right() - x) as usize;
+        let rule = format!(" {}", "─".repeat(rest));
+        buf.set_stringn(x, y, rule, rest, Style::default().fg(theme::BORDER));
         return;
     }
 
     let (marker, style) = match line.kind {
-        LineKind::Added => ("+", Style::default().fg(Color::Green)),
-        LineKind::Removed => ("-", Style::default().fg(Color::Red)),
-        LineKind::Hunk => (" ", Style::default().fg(Color::Cyan)),
+        LineKind::Added => ("+", Style::default().fg(theme::DONE)),
+        LineKind::Removed => ("-", Style::default().fg(theme::ERROR)),
+        LineKind::Hunk => (" ", Style::default().fg(theme::ACCENT)),
         LineKind::Note => (" ", dim),
         LineKind::Context | LineKind::File(_) => (" ", Style::default()),
     };
     let number = |n: Option<u32>| n.map(|n| n.to_string()).unwrap_or_default();
     let gutter = format!(
-        "{:>w$}{:>w$} ",
+        "{:>w$}{:>w$} │ ",
         number(line.old_number),
         number(line.new_number),
         w = NUMBER_WIDTH
