@@ -2,6 +2,7 @@
 
 [![Documentation](https://img.shields.io/badge/docs-vsslog.dev-blue)](https://vsslog.dev/harald/)
 [![CI status](https://github.com/vss-island/harald/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/vss-island/harald/actions/workflows/ci.yml?query=branch%3Amain)
+[![Language: Rust](https://img.shields.io/badge/language-Rust-b7410e?logo=rust&logoColor=white)](https://www.rust-lang.org)
 [![License](https://img.shields.io/github/license/vss-island/harald)](https://github.com/vss-island/harald/blob/main/LICENSE)
 
 <p align="center"><img src="docs/logo.png" width="352" alt="Harald, a warrior king with a horn-shaped mustache and both hands on his sword, above his name"></p>
