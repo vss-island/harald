@@ -31,6 +31,7 @@ import signal
 import subprocess
 import sys
 import time
+import unicodedata
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -174,11 +175,18 @@ class Drive:
         self.tmux("send-keys", "-l", "--", text)
 
     def click(self, text):
-        self.wait(text)
-        for y, line in enumerate(self.screen().splitlines(), 1):
-            if text in line:
-                x = line.index(text) + 1
-                break
+        spot = []
+
+        def found():
+            for y, line in enumerate(self.screen().splitlines(), 1):
+                before, match, _ = line.partition(text)
+                if match:
+                    spot[:] = width(before) + 1, y
+                    return True
+            return False
+
+        until(found, f"{text!r} to show", screen=self.screen)
+        x, y = spot
         raw = f"\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m".encode()
         self.tmux("send-keys", "-H", *[f"{b:02x}" for b in raw])
 
@@ -204,13 +212,16 @@ class Drive:
             shutil.copy(page, target)
             return
         size = f"{int(state['cols']) * 9 + 24},{int(state['rows']) * 19 + 24}"
-        subprocess.run([
+        picture = self.root / "shot.png"
+        picture.unlink(missing_ok=True)
+        browser = subprocess.run([
             find_browser(), "--headless", "--no-sandbox", "--disable-gpu", "--hide-scrollbars",
             "--force-device-scale-factor=2", f"--user-data-dir={self.root / 'browser'}",
-            f"--window-size={size}", f"--screenshot={target}", page.as_uri(),
+            f"--window-size={size}", f"--screenshot={picture}", page.as_uri(),
         ], capture_output=True, timeout=60)
-        if not target.exists():
+        if browser.returncode or not picture.exists():
             raise Failure("the browser saved no picture; try a name ending in .html")
+        shutil.copy(picture, target)
 
     # ── Plumbing ────────────────────────────────────────────────────
 
@@ -249,6 +260,12 @@ def until(ready, what, timeout=30, screen=None):
             shown = f"\n{screen()}" if screen else ""
             raise Failure(f"waited {timeout:g} s for {what}{shown}")
         time.sleep(0.05)
+
+
+def width(text):
+    """How many columns of the terminal a text takes up."""
+    return sum(0 if unicodedata.combining(c) else 2 if unicodedata.east_asian_width(c) in "WF" else 1
+               for c in text)
 
 
 def with_descendants(pids):

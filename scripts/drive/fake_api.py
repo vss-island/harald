@@ -64,8 +64,19 @@ def tool(name, args):
 
 def working_dir(body):
     """The session's folder, which Claude Code names in its instructions."""
-    found = re.search(r"[Ww]orking directory: ([^\\\n\"]+)", json.dumps(body, ensure_ascii=False))
-    return found.group(1).strip() if found else "."
+    for text in strings(body):
+        if found := re.search(r"[Ww]orking directory: (.+)", text):
+            return found.group(1).strip()
+    return "."
+
+
+def strings(value):
+    """Every text in some decoded JSON."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, (dict, list)):
+        for item in value.values() if isinstance(value, dict) else value:
+            yield from strings(item)
 
 
 class Handler(BaseHTTPRequestHandler):
