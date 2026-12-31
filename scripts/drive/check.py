@@ -227,6 +227,59 @@ def aside(d):
     wait_status(d, "old-work", "done")
 
 
+def reply(d):
+    """A message goes to another session from the one that is open"""
+    new_session(d, "first job")
+    sidebar(d)
+    new_session(d, "second task")
+    wait_status(d, "second-task", "done")
+    d.type("half a tho")
+    d.wait("half a tho")
+    d.key("M-r")
+    d.wait("Reply to first-job")
+    # Long enough for Claude Code to take it for something pasted.
+    message = "look at the cart again " * 40 + "please"
+    d.type(message)
+    d.wait("again please")
+    d.picture("reply")
+    d.key("Enter")
+    # Back in the same session, with what was being written.
+    d.wait("TERMINAL")
+    d.type("ught")
+    d.wait("half a thought")
+    # The answer is below its name in the list.
+    d.wait("You said: look at the cart")
+    # A question can't be answered by accident.
+    sidebar(d)
+    d.key("k", "r")
+    d.wait("Reply to first-job")
+    d.type("run: touch made")
+    d.key("Enter")
+    d.wait("SIDEBAR")
+    d.wait("Bash: touch made")
+    d.key("r")
+    d.wait("Tab open to answer")
+    d.picture("reply-question")
+    d.type("1")
+    d.key("Enter")
+    d.wait("It waits for a choice")
+    d.key("Tab")
+    approve(d, "Do you want to proceed?")
+    d.wait("Tool finished")
+    # Not into a prompt that has something in it.
+    d.key("M-r")
+    d.wait("Reply to second-task")
+    d.type("hello")
+    d.key("Enter")
+    d.wait("was not sent")
+    d.key("Escape")
+    # What was said is still there after a restart.
+    d.crash()
+    d.launch()
+    d.wait("Tool finished")
+    d.wait("You said: second task")
+
+
 def aside_returns(d):
     """A session set aside is not forgotten when it waits or runs into an error"""
     new_session(d, "first")
@@ -316,7 +369,7 @@ def publish(d):
 
 
 SCENARIOS = [march, conversation, permission, background, attention, crash, leftovers, tabs, aside,
-             aside_returns, changes, publish]
+             aside_returns, reply, changes, publish]
 
 
 def git(d, *args):

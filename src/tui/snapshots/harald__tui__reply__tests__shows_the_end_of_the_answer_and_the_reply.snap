@@ -1,0 +1,20 @@
+---
+source: src/tui/reply.rs
+expression: "draw(&reply, &session, 60, 16)"
+---
+
+
+
+
+
+
+╭ Reply to add-cart ───────────────────────────────── done ╮
+│ Line 16 of the answer                                    │
+│ Line 17 of the answer                                    │
+│ Line 18 of the answer                                    │
+│ Line 19 of the answer                                    │
+│ Line 20 of the answer                                    │
+│─ PgUp: earlier ──────────────────────────────────────────│
+│ please add a test for an empty cart, and one for a full  │
+│ one too                                                  │
+╰ Enter send  Tab open  ↑/↓ other session  Esc close ──────╯

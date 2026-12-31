@@ -2,7 +2,7 @@ use std::borrow::Borrow;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// Strongly-typed session identifier (UUID string).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
@@ -65,6 +65,23 @@ pub enum AttentionReason {
     Completed,
 }
 
+/// The latest message of a conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Said {
+    /// Otherwise the session said it.
+    pub by_user: bool,
+    pub text: String,
+}
+
+impl Said {
+    /// Enough for a long answer, without keeping everything that was pasted.
+    const LIMIT: usize = 20_000;
+
+    pub fn new(by_user: bool, text: &str) -> Self {
+        Self { by_user, text: text.trim().chars().take(Self::LIMIT).collect() }
+    }
+}
+
 /// A managed AI coding session.
 pub struct Session {
     pub id: SessionId,
@@ -82,6 +99,9 @@ pub struct Session {
     pub repo_path: Option<PathBuf>,
     /// The name is a placeholder until the user's first message.
     pub unnamed: bool,
+    pub last_said: Option<Said>,
+    /// What the last permission prompt or question is about.
+    pub asks: Option<String>,
     /// When the user set it aside, in seconds since the Unix epoch. It is then
     /// listed apart from the others, until something happens in it.
     pub set_aside: Option<u64>,
@@ -106,10 +126,43 @@ impl Session {
             worktree_path: None,
             repo_path: None,
             unnamed: false,
+            last_said: None,
+            asks: None,
             set_aside: None,
             status: SessionStatus::Starting,
             created_at: Instant::now(),
         }
+    }
+
+    /// The question the session waits for an answer to, if it is a prompt that
+    /// takes a choice and not a message.
+    pub fn question(&self) -> Option<String> {
+        let SessionStatus::NeedsAttention {
+            reason: AttentionReason::PermissionPrompt { tool_name, .. },
+            ..
+        } = &self.status
+        else {
+            return None;
+        };
+        Some(match (&self.asks, tool_name.as_str()) {
+            (Some(question), "AskUserQuestion") => question.clone(),
+            (Some(subject), tool) => format!("{tool}: {subject}"),
+            (None, "") => "It asks a question".to_string(),
+            (None, tool) => format!("Wants to use {tool}"),
+        })
+    }
+
+    /// Where the conversation stands, in one line for the sidebar.
+    pub fn preview(&self) -> Option<String> {
+        let text = match (self.question(), &self.last_said) {
+            (Some(question), _) => question,
+            (None, Some(said)) if said.by_user => format!("You: {}", said.text),
+            (None, Some(said)) => said.text.clone(),
+            (None, None) => return None,
+        };
+        // Long enough for any sidebar. This runs on every redraw.
+        let line = text.lines().map(|l| l.trim_start_matches(['#', '>', ' '])).find(|l| !l.is_empty())?;
+        Some(line.chars().filter(|c| !matches!(c, '*' | '`')).take(300).collect())
     }
 
     /// Short status label for the sidebar.

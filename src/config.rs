@@ -44,6 +44,7 @@ pub struct SidebarSection {
     pub dismiss: Option<OneOrMany>,
     pub kill_session: Option<OneOrMany>,
     pub view_diff: Option<OneOrMany>,
+    pub reply: Option<OneOrMany>,
     pub set_aside: Option<OneOrMany>,
     pub show_set_aside: Option<OneOrMany>,
     pub force_quit: Option<OneOrMany>,
@@ -55,6 +56,7 @@ pub struct MainAreaSection {
     pub new_session: Option<OneOrMany>,
     pub next_session: Option<OneOrMany>,
     pub previous_session: Option<OneOrMany>,
+    pub reply: Option<OneOrMany>,
     pub insert_comments: Option<OneOrMany>,
     pub scroll_up: Option<OneOrMany>,
     pub scroll_down: Option<OneOrMany>,
@@ -125,6 +127,8 @@ pub struct SidebarKeys {
     pub dismiss: Vec<KeyEvent>,
     pub kill_session: Vec<KeyEvent>,
     pub view_diff: Vec<KeyEvent>,
+    /// Write to the selected session without opening it.
+    pub reply: Vec<KeyEvent>,
     /// Set the selected session aside, or bring it back.
     pub set_aside: Vec<KeyEvent>,
     /// Show or hide the sessions that are set aside.
@@ -139,6 +143,8 @@ pub struct MainAreaKeys {
     /// These two also work in the sidebar.
     pub next_session: Vec<KeyEvent>,
     pub previous_session: Vec<KeyEvent>,
+    /// Write to another session without leaving this one.
+    pub reply: Vec<KeyEvent>,
     /// Only taken from the session while there are comments for it.
     pub insert_comments: Vec<KeyEvent>,
     pub scroll_up: Vec<KeyEvent>,
@@ -202,6 +208,7 @@ impl Default for SidebarKeys {
                 KeyEvent::new(KeyCode::Delete, KeyModifiers::NONE),
             ],
             view_diff: vec![KeyEvent::from(KeyCode::Char('v'))],
+            reply: vec![KeyEvent::from(KeyCode::Char('r'))],
             set_aside: vec![KeyEvent::from(KeyCode::Char('s'))],
             show_set_aside: vec![KeyEvent::from(KeyCode::Char('S'))],
             force_quit: vec![KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)],
@@ -230,6 +237,8 @@ impl Default for MainAreaKeys {
                 KeyEvent::new(KeyCode::Char('{'), KeyModifiers::ALT),
                 KeyEvent::new(KeyCode::PageUp, KeyModifiers::CONTROL),
             ],
+            // Claude Code leaves this one unused.
+            reply: vec![KeyEvent::new(KeyCode::Char('r'), KeyModifiers::ALT)],
             insert_comments: vec![KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL)],
             scroll_up: vec![
                 KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE),
@@ -461,6 +470,7 @@ fn resolve_keybindings(keys: KeysSection) -> KeyBindings {
             dismiss: resolve(sb.dismiss, defaults.sidebar.dismiss),
             kill_session: resolve(sb.kill_session, defaults.sidebar.kill_session),
             view_diff: resolve(sb.view_diff, defaults.sidebar.view_diff),
+            reply: resolve(sb.reply, defaults.sidebar.reply),
             set_aside: resolve(sb.set_aside, defaults.sidebar.set_aside),
             show_set_aside: resolve(sb.show_set_aside, defaults.sidebar.show_set_aside),
             force_quit: resolve(sb.force_quit, defaults.sidebar.force_quit),
@@ -476,6 +486,7 @@ fn resolve_keybindings(keys: KeysSection) -> KeyBindings {
                 ma.previous_session,
                 defaults.main_area.previous_session,
             ),
+            reply: resolve(ma.reply, defaults.main_area.reply),
             insert_comments: resolve(
                 ma.insert_comments,
                 defaults.main_area.insert_comments,

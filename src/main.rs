@@ -419,6 +419,9 @@ async fn run_loop(
             draw_at = Some(std::time::Instant::now());
         }
 
+        if app.continue_reply() {
+            draw_at = Some(std::time::Instant::now());
+        }
         if app.should_quit {
             break;
         }

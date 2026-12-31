@@ -21,6 +21,9 @@ pub struct HookEvent {
     /// What the user wrote, only on `UserPromptSubmit` events.
     #[serde(default)]
     pub prompt: Option<String>,
+    /// What the session answered, only on `Stop` events.
+    #[serde(default)]
+    pub last_assistant_message: Option<String>,
 }
 
 impl HookEvent {
@@ -33,6 +36,16 @@ impl HookEvent {
                 Some("permission_prompt" | "elicitation_dialog" | "elicitation_url_dialog"
                     | "agent_needs_input")
             )
+    }
+
+    /// What the session asks about, in one line: a command, a file or a question.
+    pub fn subject(&self) -> Option<String> {
+        let input = self.tool_input.as_ref()?;
+        let question = &input["questions"][0]["question"];
+        let subject = [question, &input["command"], &input["file_path"], &input["url"]]
+            .into_iter()
+            .find_map(|value| value.as_str())?;
+        Some(subject.to_string())
     }
 
     /// A notification that the session has nothing to do. Unlike others, it
@@ -141,6 +154,23 @@ mod tests {
         }"#;
         let event: HookEvent = serde_json::from_str(json).unwrap();
         assert_eq!(event.hook_event_name, HookEventName::Notification);
+    }
+
+    #[test]
+    fn a_question_names_its_subject() {
+        let subject = |input: serde_json::Value| {
+            let json = serde_json::json!({
+                "session_id": "s", "hook_event_name": "PermissionRequest", "tool_input": input
+            });
+            serde_json::from_value::<HookEvent>(json).unwrap().subject()
+        };
+        let command = serde_json::json!({ "command": "ls", "description": "List files" });
+        assert_eq!(subject(command).as_deref(), Some("ls"));
+        assert_eq!(subject(serde_json::json!({ "file_path": "a.rs" })).as_deref(), Some("a.rs"));
+        let question = serde_json::json!({ "questions": [{ "question": "Which one?" }] });
+        assert_eq!(subject(question).as_deref(), Some("Which one?"));
+        assert_eq!(subject(serde_json::json!({ "other": 1 })), None);
+        assert_eq!(subject(serde_json::Value::Null), None);
     }
 
     #[test]

@@ -8,8 +8,8 @@ use crate::host::client::{self, HostClient, Notify};
 use crate::host::spec::{self, HostPaths, HostSpec};
 use crate::projects;
 use crate::provider::registry::ProviderRegistry;
-use crate::provider::HookSetupContext;
-use crate::session::model::{Session, SessionId, SessionStatus};
+use crate::provider::{HookSetupContext, PromptLine};
+use crate::session::model::{Said, Session, SessionId, SessionStatus};
 
 const SESSION_FILE_EXTENSIONS: &[&str] = &["sock", "buffer", "settings", "lock"];
 const PLACEHOLDER_NAME: &str = "new-session";
@@ -157,6 +157,7 @@ impl SessionManager {
                 rows: self.pane_size.1,
                 created_at: HostSpec::now_epoch(),
                 unnamed,
+                last_said: None,
                 set_aside: None,
             })
             .await;
@@ -215,6 +216,35 @@ impl SessionManager {
         }
     }
 
+    /// Remember the latest message of a session, also for after a restart.
+    pub fn set_last_said(&mut self, id: &SessionId, said: Said) {
+        let Some(session) = self.sessions.get_mut(id) else { return };
+        if session.last_said.as_ref() == Some(&said) {
+            return;
+        }
+        session.last_said = Some(said.clone());
+        if !self.hosted.contains_key(id) {
+            return;
+        }
+        let saved = spec::state_dir().and_then(|dir| {
+            HostSpec::update(&HostPaths::new(&dir, id.as_str()).spec, |spec| {
+                spec.last_said = Some(said);
+            })
+        });
+        if let Err(e) = saved {
+            tracing::warn!(session_id = %id, "could not save the last message: {e:#}");
+        }
+    }
+
+    /// What the input line of a session holds.
+    pub fn prompt_line(&self, id: &SessionId) -> PromptLine {
+        let provider = self.sessions.get(id).and_then(|s| self.registry.get_by_id(&s.provider_id));
+        match (provider, self.hosted.get(id)) {
+            (Some(provider), Some(client)) => provider.prompt_line(&client.screen().rows()),
+            _ => PromptLine::Hidden,
+        }
+    }
+
     /// Set a session aside, or bring it back.
     pub fn set_aside(&mut self, id: &SessionId, aside: bool) {
         let Some(session) = self.sessions.get_mut(id) else { return };
@@ -270,6 +300,7 @@ impl SessionManager {
                 spec.provider_id.clone(),
             );
             session.unnamed = spec.unnamed;
+            session.last_said = spec.last_said.clone();
             session.set_aside = spec.set_aside;
             session.created_at = spec.created_instant();
             if spec.worktree_path.is_some() {

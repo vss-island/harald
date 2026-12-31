@@ -47,7 +47,8 @@ def main():
     if deliver(socket_path, session_id, event_raw):
         return
 
-    # Redact: keep only routing fields, never persist tool_input.
+    # Redact: never persist tool_input. The answer is kept, so that Harald can
+    # show it when it is back. Claude Code saves the conversation itself, too.
     # IMPORTANT: Replace session_id with harald's UUID (CLAUDE_SESSION_ID),
     # because Claude Code's own session_id is different from harald's.
     try:
@@ -58,6 +59,7 @@ def main():
             "tool_name": event.get("tool_name"),
             "tool_use_id": event.get("tool_use_id"),
             "notification_type": event.get("notification_type"),
+            "last_assistant_message": event.get("last_assistant_message"),
         })
     except (json.JSONDecodeError, TypeError):
         redacted = event_raw

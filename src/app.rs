@@ -1,3 +1,5 @@
+mod reply;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -23,12 +25,13 @@ use crate::input::term_keys;
 use crate::projects::{self, resolve_dir, Projects};
 use crate::provider::registry::ProviderRegistry;
 use crate::session::manager::SessionManager;
-use crate::session::model::{Session, SessionId, SessionStatus};
+use crate::session::model::{Said, Session, SessionId, SessionStatus};
 use crate::session::state_machine::{self, SessionEvent};
 use crate::tui::dialogs::{DialogField, DialogKeyLabels, DialogTarget, NewSessionDialog, TextInput};
 use crate::tui::layout::{self, Areas};
 use crate::tui::main_area::{next_logo_change, HostedArea, MainArea};
 use crate::tui::publish::{Progress, PublishDialog};
+use crate::tui::reply::ReplyBox;
 use crate::tui::sidebar::{Aside, ProjectGroup, Sidebar, SidebarTarget};
 use crate::tui::status_bar::StatusBar;
 use crate::tui::theme;
@@ -44,6 +47,8 @@ pub enum Focus {
     Dialog,
     /// The changes of a session, drawn over the main area.
     Diff,
+    /// The box to write to another session.
+    Reply,
 }
 
 /// Resolved sidebar key action.
@@ -59,6 +64,7 @@ enum SidebarAction {
     Dismiss,
     KillSession,
     ViewDiff,
+    Reply,
     SetAside,
     ShowSetAside,
 }
@@ -76,6 +82,7 @@ fn resolve_sidebar_action(key: &KeyEvent, kb: &SidebarKeys) -> Option<SidebarAct
         (&kb.dismiss, SidebarAction::Dismiss),
         (&kb.kill_session, SidebarAction::KillSession),
         (&kb.view_diff, SidebarAction::ViewDiff),
+        (&kb.reply, SidebarAction::Reply),
         (&kb.set_aside, SidebarAction::SetAside),
         (&kb.show_set_aside, SidebarAction::ShowSetAside),
     ];
@@ -185,6 +192,12 @@ pub struct App {
     publish_runs: u64,
     /// Comments that were not sent before their diff view was closed.
     unsent_comments: HashMap<SessionId, Vec<Comment>>,
+    /// Shown while the focus is `Focus::Reply`. It stays after that only until
+    /// its message is sent.
+    reply: Option<ReplyBox>,
+    /// Messages that were not sent before their box was closed.
+    reply_drafts: HashMap<SessionId, TextInput>,
+    focus_before_reply: Focus,
     /// Since when the logo is on screen.
     logo_since: Option<Instant>,
     pub last_keypress: Instant,
@@ -243,6 +256,9 @@ impl App {
             publish: None,
             publish_runs: 0,
             unsent_comments: HashMap::new(),
+            reply: None,
+            reply_drafts: HashMap::new(),
+            focus_before_reply: Focus::Sidebar,
             logo_since: None,
             last_keypress: Instant::now(),
             should_quit: false,
@@ -316,10 +332,17 @@ impl App {
             ) {
                 session.status = new_status;
             }
+            if event.hook_event_name == HookEventName::PermissionRequest {
+                session.asks = event.subject();
+            }
         }
 
         if let Some(message) = &event.prompt {
             self.session_manager.first_message(&session_id, message);
+            self.session_manager.set_last_said(&session_id, Said::new(true, message));
+        }
+        if let Some(message) = &event.last_assistant_message {
+            self.session_manager.set_last_said(&session_id, Said::new(false, message));
         }
 
         // A finished tool call may have changed files.
@@ -429,6 +452,7 @@ impl App {
         }
         match self.focus {
             Focus::Sidebar => {}
+            Focus::Reply => self.paste_into_reply(text),
             Focus::Diff => {
                 if let Some(dialog) = &mut self.publish {
                     if matches!(dialog.progress, Progress::Editing) {
@@ -482,6 +506,7 @@ impl App {
             Focus::MainArea => self.handle_main_area_key(key),
             Focus::Dialog => self.handle_dialog_key(key),
             Focus::Diff => self.handle_diff_key(key),
+            Focus::Reply => self.handle_reply_key(key),
             Focus::Sidebar => self.handle_sidebar_key(key),
         }
     }
@@ -546,6 +571,7 @@ impl App {
                 self.confirming_kill = self.session_ids().get(self.sidebar_index).cloned();
             }
             SidebarAction::ViewDiff => self.open_diff(),
+            SidebarAction::Reply => self.reply_to_selected(),
             SidebarAction::SetAside => self.toggle_selected_aside(),
             SidebarAction::ShowSetAside => self.toggle_show_set_aside(),
         }
@@ -1080,6 +1106,17 @@ impl App {
             }
             return;
         }
+        if self.focus == Focus::Reply {
+            let target = self.with_sidebar(|widget| widget.target_at(sidebar, at));
+            if let Some(SidebarTarget::Session(index)) = target {
+                if let Some(id) = self.session_ids().get(index).cloned() {
+                    self.reply_to(id);
+                }
+            } else if let Some(code) = self.reply_view().and_then(|v| v.click(content, at)) {
+                self.handle_reply_key(code.into());
+            }
+            return;
+        }
         if sidebar.contains(at) {
             match self.with_sidebar(|sidebar_widget| sidebar_widget.target_at(sidebar, at)) {
                 Some(SidebarTarget::Session(index)) => {
@@ -1201,6 +1238,10 @@ impl App {
             }
             return;
         }
+        if self.focus == Focus::Reply {
+            self.scroll_reply(if mouse.kind == MouseEventKind::ScrollUp { 3 } else { -3 });
+            return;
+        }
         if self.focus != Focus::MainArea {
             return;
         }
@@ -1259,6 +1300,11 @@ impl App {
                 self.project = session.working_dir.clone();
             }
             self.new_session();
+            return;
+        }
+
+        if config::key_matches(&key, &self.keybindings.main_area.reply) {
+            self.reply_to_another();
             return;
         }
 
@@ -1360,6 +1406,7 @@ impl App {
         }
         self.attention_queue.remove(&id);
         self.unsent_comments.remove(&id);
+        self.reply_drafts.remove(&id);
 
         // Fix active session and sidebar index
         if self.active_session_id.as_ref() == Some(&id) {
@@ -1405,7 +1452,7 @@ impl App {
         }
         // Don't auto-switch if user is in the main area or reading a diff
         // (they chose to be there)
-        if matches!(self.focus, Focus::MainArea | Focus::Diff) {
+        if matches!(self.focus, Focus::MainArea | Focus::Diff | Focus::Reply) {
             return;
         }
         // The answer to an open question must not be meant for another session.
@@ -1560,6 +1607,10 @@ impl App {
             Widget::render(main, content, buf);
         }
 
+        if let Some(view) = self.reply_view() {
+            Widget::render(view, content, buf);
+        }
+
         // Render dialog overlay if visible
         if self.dialog.visible {
             Widget::render(&self.dialog, area, buf);
@@ -1603,7 +1654,12 @@ impl App {
         let sidebar = Sidebar::new(
             &sessions,
             self.active_session_id.as_ref().map(|id| id.as_str()),
-            self.sidebar_index,
+            // While writing to a session, that one is marked.
+            self.reply_view()
+                .and_then(|view| {
+                    self.session_ids().iter().position(|id| *id == view.reply.target)
+                })
+                .unwrap_or(self.sidebar_index),
             self.focus == Focus::Sidebar,
         );
         let aside = self.set_aside_sessions();
@@ -1635,6 +1691,9 @@ impl App {
                 hint(&keys.publish, "publish", HintAction::Diff),
                 hint(&keys.switch_scope, "scope", HintAction::Diff),
             ]
+        } else if self.focus == Focus::Reply {
+            // They are on the box.
+            Vec::new()
         } else if self.focus == Focus::MainArea && !self.waiting_comments().is_empty() {
             vec![
                 hint(&main_area.insert_comments, "insert comments", HintAction::MainArea),
@@ -1646,9 +1705,11 @@ impl App {
                 hint(&sidebar.new_session, "new", HintAction::Sidebar),
                 hint(&sidebar.kill_session, "kill", |_| HintAction::KeyOnly),
                 hint(&sidebar.view_diff, "changes", HintAction::Sidebar),
+                hint(&sidebar.reply, "reply", HintAction::Sidebar),
                 hint(&main_area.return_to_sidebar, "sidebar", HintAction::MainArea),
             ];
             if self.focus == Focus::MainArea {
+                hints.retain(|(text, _)| !text.ends_with(":reply"));
                 // Only the keys that work there, except for the changes, which
                 // can be clicked. Claude Code has its own Ctrl+W and Ctrl+Q.
                 hints.retain(|(_, action)| !matches!(action, HintAction::KeyOnly));
@@ -1656,6 +1717,7 @@ impl App {
                 hints.rotate_right(1);
                 if self.open_session_ids().len() > 1 {
                     hints.insert(2, hint(&main_area.next_session, "next", HintAction::MainArea));
+                    hints.insert(3, hint(&main_area.reply, "reply", HintAction::MainArea));
                 }
             } else {
                 let selected = self.session_ids().get(self.sidebar_index).cloned();
@@ -1675,6 +1737,7 @@ impl App {
             Focus::MainArea => "TERMINAL",
             Focus::Dialog => "NEW SESSION",
             Focus::Diff => "CHANGES",
+            Focus::Reply => "REPLY",
         };
         let attention_count = self.attention_queue.entries_sorted().iter()
             .filter(|e| self.session_manager.get(&e.session_id).is_some())
@@ -1758,7 +1821,7 @@ mod tests {
         Arc::new(registry)
     }
 
-    fn make_app() -> App {
+    pub(super) fn make_app() -> App {
         let mut app = App::new(
             PathBuf::from("/tmp/harald-test"),
             crate::config::KeyBindings::default(),
@@ -1768,11 +1831,11 @@ mod tests {
         app
     }
 
-    fn sid(s: &str) -> SessionId {
+    pub(super) fn sid(s: &str) -> SessionId {
         SessionId(s.to_string())
     }
 
-    fn add_fake_session(app: &mut App, session_id: &str) {
+    pub(super) fn add_fake_session(app: &mut App, session_id: &str) {
         use crate::session::model::Session;
         let s = Session::new(
             sid(session_id),
@@ -1784,7 +1847,7 @@ mod tests {
         app.session_manager.insert_test_session(s);
     }
 
-    fn make_hook(session_id: &str, name: HookEventName) -> HookEvent {
+    pub(super) fn make_hook(session_id: &str, name: HookEventName) -> HookEvent {
         HookEvent {
             session_id: sid(session_id),
             hook_event_name: name,
@@ -1794,6 +1857,7 @@ mod tests {
             cwd: None,
             notification_type: None,
             prompt: None,
+            last_assistant_message: None,
         }
     }
 
