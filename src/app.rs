@@ -185,7 +185,7 @@ pub struct App {
     pub captured_content: Option<String>,
     /// Session ID pending kill (processed async in the event loop)
     pub pending_kill: Option<SessionId>,
-    /// A session to kill once the user agrees to lose its worktree.
+    /// A session to kill once the user confirms it.
     confirming_kill: Option<SessionId>,
     /// When the user last typed after a session failed to start. What they type
     /// is meant for that session, so it must not work as commands here.
@@ -539,13 +539,9 @@ impl App {
                 }
             }
             SidebarAction::KillSession => {
-                if let Some(id) = self.session_ids().get(self.sidebar_index).cloned() {
-                    if self.session_manager.kill_deletes_worktree(&id) {
-                        self.confirming_kill = Some(id);
-                    } else {
-                        self.pending_kill = Some(id);
-                    }
-                }
+                // Always ask: this cannot be undone, and people press Ctrl+W
+                // out of habit, because it deletes a word in Claude Code.
+                self.confirming_kill = self.session_ids().get(self.sidebar_index).cloned();
             }
             SidebarAction::ViewDiff => self.open_diff(),
         }
@@ -1694,7 +1690,14 @@ impl App {
             .confirming_kill
             .as_ref()
             .and_then(|id| self.session_manager.get(id))
-            .map(|s| format!("y: kill and delete worktree and branch of {}, other keys: keep", s.nickname));
+            .map(|s| {
+                let kill = if self.session_manager.kill_deletes_worktree(&s.id) {
+                    "kill and delete worktree and branch of"
+                } else {
+                    "kill"
+                };
+                format!("y: {kill} {}, other keys: keep", s.nickname)
+            });
         f(bar.error(question.as_deref().or(self.error.as_deref())))
     }
 }
@@ -1940,7 +1943,7 @@ mod tests {
         assert!(!app.hints().iter().any(|(text, _)| text.contains("kill")));
         app.focus = Focus::Sidebar;
         app.handle_key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL)).await;
-        assert_eq!(app.pending_kill.as_ref(), Some(&ids[2]));
+        assert_eq!(app.confirming_kill.as_ref(), Some(&ids[2]));
     }
 
     #[tokio::test]
@@ -1974,7 +1977,29 @@ mod tests {
         // After a pause, keys are commands again.
         app.typing_ahead = Instant::now().checked_sub(TYPING_PAUSE);
         app.handle_key(KeyEvent::from(KeyCode::Char('x'))).await;
-        assert!(app.pending_kill.is_some());
+        assert!(app.confirming_kill.is_some());
+    }
+
+    #[tokio::test]
+    async fn killing_any_session_asks_first() {
+        let mut app = make_app();
+        add_fake_session(&mut app, "s1");
+        for key in [
+            KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL),
+            KeyEvent::from(KeyCode::Char('x')),
+            KeyEvent::from(KeyCode::Delete),
+        ] {
+            app.handle_key(key).await;
+            let text = render_app(&app);
+            assert!(text.contains("y: kill test, other keys: keep"), "{text}");
+            // Pressed twice, it keeps the session.
+            app.handle_key(key).await;
+            assert!(app.pending_kill.is_none() && app.confirming_kill.is_none());
+
+            app.handle_key(key).await;
+            app.handle_key(KeyEvent::from(KeyCode::Char('y'))).await;
+            assert_eq!(app.pending_kill.take(), Some(sid("s1")));
+        }
     }
 
     #[tokio::test]

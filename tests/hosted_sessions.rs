@@ -239,10 +239,12 @@ fn session_survives_a_herald_crash() {
     herald.master.resize(pty_size(100, 30)).unwrap();
     herald.wait_for("size: 27 68");
 
-    // Ctrl+G, then x: the session and its files are gone.
+    // Ctrl+G, then x and y: the session and its files are gone.
     herald.send("\x07");
     herald.wait_for("SIDEBAR");
     herald.send("x");
+    herald.wait_for("y: kill");
+    herald.send("y");
     herald.wait_for("Press Ctrl+T");
     assert_eq!(std::fs::read_dir(home.path().join("s")).unwrap().count(), 0);
 }
@@ -272,6 +274,8 @@ fn quitting_keeps_the_session_and_its_exit_is_shown() {
     herald.send("\x07");
     herald.wait_for("SIDEBAR");
     herald.send("x");
+    herald.wait_for("y: kill");
+    herald.send("y");
     herald.wait_for("Press Ctrl+T");
 }
 
@@ -534,13 +538,8 @@ fn a_failed_kill_keeps_the_worktree() {
     sh(home.path(), &format!("kill -CONT {host}"));
     herald.wait_for("stopped");
     herald.send("x");
-    // It may just have ended by itself, because of the first attempt. Then its
-    // worktree is kept, and there is nothing to ask.
-    let question = "y: kill and delete worktree";
-    herald.wait("the end", |text| text.contains(question) || text.contains("Press Ctrl+T"));
-    if herald.text().contains(question) {
-        herald.send("y");
-    }
+    herald.wait_for("y: kill");
+    herald.send("y");
     herald.wait_for("Press Ctrl+T");
     assert_eq!(sh(home.path(), &format!("ps -o pid= -p {program}")), "");
 }
