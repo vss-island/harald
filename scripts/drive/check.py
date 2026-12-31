@@ -147,7 +147,7 @@ def tabs(d):
     # Herald ignores a repeat of the key for a second.
     time.sleep(1.2)
     d.key("C-t")
-    d.wait("2 sessions")
+    d.wait("Sessions (2)")
     d.wait(READY)
     say(d, "talk two")
     d.wait("You said: talk two")
@@ -158,7 +158,7 @@ def tabs(d):
     d.key("C-w")
     d.wait("y: kill")
     d.key("y")
-    d.wait("1 sessions")
+    d.wait("Sessions (1)")
 
 
 def changes(d):
