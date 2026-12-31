@@ -21,7 +21,7 @@ Press `v` in the sidebar to see what a session has changed, new files included. 
 | `g` / `G` | First or last line |
 | `Tab` | Switch between uncommitted changes and everything on the branch |
 | `P` | Commit all changes, and optionally push them and open a pull request |
-| `r` | Refresh |
+| `Ctrl+r` / `r` | Refresh |
 | `c` | Comment on the line or file, or change its comment (save it empty to remove it) |
 | `s` | Open the session to give it the comments: `Ctrl+s` there puts them in the prompt, ready to submit |
 | `Esc` / `q` / `v` | Close |

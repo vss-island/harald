@@ -22,7 +22,7 @@ When the sidebar has the focus and you haven't pressed a key for three seconds, 
 2. Permission prompts and other questions
 3. Finished turns
 
-Among sessions of the same kind, the one that has waited longest comes first. Herald doesn't switch while you are in a session, look at changes, fill in the form for a new session, or are asked whether to delete a worktree.
+Among sessions of the same kind, the one that has waited longest comes first. Herald doesn't switch while you are in a session, look at changes, fill in the form for a new session, or are asked whether to kill a session.
 
 ### Dismiss an alert
 
@@ -32,7 +32,7 @@ A permission prompt can't be dismissed this way. With `d` its label changes to `
 
 ## Choose where a session runs
 
-`n` starts a session right away in the current project. `N` opens a form first:
+`Ctrl+t` starts a session right away in the current project. `Ctrl+n` opens a form first:
 
 1. **Project:** search the projects you used last, or type a path such as `~/code/api`. `Tab` completes a path.
 2. **Run in:** this folder, or a new worktree.
@@ -45,10 +45,10 @@ Press `Enter` in any field to start the session. The form's keys are in [Keys an
 Sessions in the same folder edit the same files. With **New worktree**, a session gets its own [git worktree](https://git-scm.com/docs/git-worktree) and a new branch, such as `herald/docs-copy-161c1563`.
 
 - The worktree starts from your last commit, without your uncommitted changes. The project has to be a git repository with at least one commit.
-- Herald remembers the choice for each project. If the last session there had a worktree, `n` gives the next one a worktree too, and the sidebar shows `+ worktree n`.
+- Herald remembers the choice for each project. If the last session there had a worktree, `Ctrl+t` gives the next one a worktree too, and the sidebar shows `+ worktree ^T`.
 
 > [!WARNING]
-> When you end a session with `x`, Herald deletes its worktree and branch, with any changes you haven't committed, merged or pushed. It asks first: `y` deletes them, and any other key keeps the session.
+> When you end a session with `Ctrl+w`, Herald deletes its worktree and branch, with any changes you haven't committed, merged or pushed. It asks first: `y` deletes them, and any other key keeps the session.
 
 ## Quit and come back
 
