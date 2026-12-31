@@ -5,7 +5,7 @@ expression: output
 ╭ herald ──────────────────────────────────────────────╮╭ Sessions (1) ────────╮
 │                                                      ││ tmp ────────────── + │
 │                                                      ││ ○ test         ready │
-│                                                      ││ herald ───────── + n │
+│                                                      ││ herald ──────── + ^T │
 │                                                      ││                      │
 │ ╭ New Session ─────────────────────────────────────────────────────────────╮ │
 │ │ Project     Type to search, or a path like ~/code                        │ │
@@ -23,6 +23,6 @@ expression: output
 │ ╰ ↑/↓ choose  Tab options ─────────────────────────────────────────────────╯ │
 │                                                      ││                      │
 │                                                      ││                      │
-│                                                      ││ + Other project…   N │
+│                                                      ││ + Other project…  ^N │
 ╰──────────────────────────────────────────────────────╯╰──────────────────────╯
- herald  NEW SESSION │ ✓ all clear │ q quit  n new  x kill  v changes
+ herald  NEW SESSION │ ✓ all clear │ ^Q quit  ^T new  ^W kill  v changes

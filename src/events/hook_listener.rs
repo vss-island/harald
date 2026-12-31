@@ -59,14 +59,15 @@ impl HookListener {
         Ok(events)
     }
 
-    /// Start listening on the Unix socket, sending events to the channel.
-    pub async fn listen(&self, tx: mpsc::Sender<HookEvent>) -> Result<()> {
+    /// Open the Unix socket. Events that arrive wait until `listen` is called.
+    pub async fn bind(&self) -> Result<UnixListener> {
         // Remove stale socket file
         let _ = tokio::fs::remove_file(&self.socket_path).await;
+        UnixListener::bind(&self.socket_path).context("binding Unix socket")
+    }
 
-        let listener = UnixListener::bind(&self.socket_path)
-            .context("binding Unix socket")?;
-
+    /// Send the events that arrive on the socket to the channel.
+    pub async fn listen(listener: UnixListener, tx: mpsc::Sender<HookEvent>) {
         loop {
             match listener.accept().await {
                 Ok((stream, _)) => {
@@ -160,12 +161,7 @@ mod tests {
 
         // Start listener in background
         let socket_path = listener.socket_path().to_path_buf();
-        tokio::spawn(async move {
-            listener.listen(tx).await.unwrap();
-        });
-
-        // Give listener time to bind
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::spawn(HookListener::listen(listener.bind().await.unwrap(), tx));
 
         // Connect and send an event
         let mut stream = UnixStream::connect(&socket_path).await.unwrap();

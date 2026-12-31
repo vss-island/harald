@@ -177,7 +177,7 @@ fn spawn_keyboard_reader(tx: mpsc::UnboundedSender<AppEvent>) {
 }
 
 /// Spawn a hook listener for a session, forwarding events to the channel.
-/// Drains any buffered events first (from before the socket was listening).
+/// Delivers any buffered events first (from before the socket was open).
 pub(crate) fn spawn_hook_listener(
     runtime_dir: &Path,
     session_id: &session::model::SessionId,
@@ -187,11 +187,12 @@ pub(crate) fn spawn_hook_listener(
 
     let (hook_tx, mut hook_rx) = mpsc::channel::<HookEvent>(64);
 
-    // Spawn: drain buffer first, then start socket listener
     let listener_socket = listener.socket_path().to_path_buf();
     let drain_tx = tx.clone();
     tokio::spawn(async move {
-        // Drain buffered events before accepting live traffic
+        // Open the socket before reading the buffer. In between, an event would
+        // go to the buffer and be delivered after newer ones.
+        let socket = listener.bind().await;
         match listener.drain_buffer().await {
             Ok(events) => {
                 let count = events.len();
@@ -207,9 +208,11 @@ pub(crate) fn spawn_hook_listener(
             }
         }
 
-        // Now start the live socket listener
-        if let Err(e) = listener.listen(hook_tx).await {
-            tracing::error!(socket = %listener_socket.display(), "hook listener error: {}", e);
+        match socket {
+            Ok(socket) => HookListener::listen(socket, hook_tx).await,
+            Err(e) => {
+                tracing::error!(socket = %listener_socket.display(), "hook listener error: {}", e);
+            }
         }
     });
 

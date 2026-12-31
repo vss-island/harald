@@ -1,3 +1,4 @@
 /target
 .claude/worktrees/
 .worktrees/
+__pycache__/

@@ -93,7 +93,7 @@ mod tests {
     use crate::tui::test_helpers::render_to_string;
 
     fn hints() -> Vec<String> {
-        ["q:quit", "n:new", "x:kill", "C-g:sidebar"].map(String::from).to_vec()
+        ["^Q:quit", "^T:new", "^W:kill", "^G:sidebar"].map(String::from).to_vec()
     }
 
     #[test]
@@ -105,9 +105,9 @@ mod tests {
             let column = text[..text.find(wanted).unwrap()].width();
             widget.hint_at(column as u16, 80)
         };
-        assert_eq!(at("q quit"), Some(0));
+        assert_eq!(at("^Q quit"), Some(0));
         assert_eq!(at(" new"), Some(1));
-        assert_eq!(at(" n new"), None);
+        assert_eq!(at(" ^T new"), None);
         assert_eq!(at("sidebar"), Some(3));
         assert_eq!(at("SIDEBAR"), None);
         assert_eq!(widget.hint_at(79, 80), None);
@@ -119,10 +119,10 @@ mod tests {
         let hints = hints();
         let bar = || StatusBar::new("SIDEBAR", 0, &hints);
         let end = render_to_string(bar(), 80, 1).trim_end().width() as u16;
-        assert!(render_to_string(bar(), end, 1).contains("C-g sidebar"));
+        assert!(render_to_string(bar(), end, 1).contains("^G sidebar"));
         assert_eq!(bar().hint_at(end - 1, end), Some(3));
         let shorter = render_to_string(bar(), end - 1, 1);
-        assert!(shorter.contains("x kill") && !shorter.contains("C-g"), "{shorter}");
+        assert!(shorter.contains("^W kill") && !shorter.contains("^G"), "{shorter}");
         assert_eq!(bar().hint_at(end - 2, end - 1), None);
     }
 
@@ -148,7 +148,7 @@ mod tests {
         let widget = StatusBar::new("SIDEBAR", 0, &hints).error(Some("could not stop it"));
         let output = render_to_string(widget, 80, 1);
         assert!(output.contains("SIDEBAR │ could not stop it"), "{output}");
-        assert!(!output.contains("q quit"));
+        assert!(!output.contains("^Q quit"));
     }
 
     #[test]

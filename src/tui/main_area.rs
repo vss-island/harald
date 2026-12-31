@@ -14,6 +14,7 @@ pub struct MainArea {
     scroll_offset: u16,
     focused: bool,
     covered: bool,
+    new_session_key: String,
 }
 
 impl MainArea {
@@ -22,7 +23,7 @@ impl MainArea {
         title: impl Into<Line<'static>>,
         scroll_offset: u16,
     ) -> Self {
-        Self { captured_content, title: title.into(), scroll_offset, focused: false, covered: false }
+        Self { captured_content, title: title.into(), scroll_offset, focused: false, covered: false, new_session_key: "Ctrl+T".to_string() }
     }
 
     pub fn focused(mut self, focused: bool) -> Self {
@@ -33,6 +34,12 @@ impl MainArea {
     /// A dialog is in front, so leave out the logo, which would stick out.
     pub fn covered(mut self, covered: bool) -> Self {
         self.covered = covered;
+        self
+    }
+
+    /// The key to suggest while there is nothing to show.
+    pub fn new_session_key(mut self, key: String) -> Self {
+        self.new_session_key = key;
         self
     }
 }
@@ -83,7 +90,7 @@ impl Widget for MainArea {
                 return;
             }
 
-            let msg = "Press 'n' to create a new session";
+            let msg = format!("Press {} to create a new session", self.new_session_key);
             // The message goes below the logo, after an empty row.
             let y = match logo::render(inner, 2, buf) {
                 Some(y) => y + 1,
@@ -91,7 +98,7 @@ impl Widget for MainArea {
             };
             if inner.width as usize > msg.len() && inner.height > 1 {
                 let x = inner.x + (inner.width - msg.len() as u16) / 2;
-                buf.set_string(x, y, msg, theme::dim());
+                buf.set_string(x, y, &msg, theme::dim());
             }
             return;
         };
