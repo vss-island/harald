@@ -50,6 +50,8 @@ pub enum HookEventName {
     PostToolUse,
     PostToolUseFailure,
     Stop,
+    /// The turn ended because of an API error. There is no `Stop` then.
+    StopFailure,
     Notification,
     SessionStart,
     SessionEnd,
@@ -66,7 +68,7 @@ pub enum Priority {
     Low = 1,
     /// Permission prompt awaiting user
     High = 2,
-    /// Tool error or crash
+    /// Tool or API error, or crash
     Critical = 3,
 }
 
@@ -74,7 +76,7 @@ impl HookEventName {
     /// Map a hook event to its priority level.
     pub fn priority(&self) -> Priority {
         match self {
-            Self::PostToolUseFailure => Priority::Critical,
+            Self::PostToolUseFailure | Self::StopFailure => Priority::Critical,
             Self::PermissionRequest => Priority::High,
             Self::Stop => Priority::Low,
             _ => Priority::Info,
@@ -151,6 +153,7 @@ mod tests {
     #[test]
     fn event_name_priority_mapping() {
         assert_eq!(HookEventName::PostToolUseFailure.priority(), Priority::Critical);
+        assert_eq!(HookEventName::StopFailure.priority(), Priority::Critical);
         assert_eq!(HookEventName::PermissionRequest.priority(), Priority::High);
         assert_eq!(HookEventName::Stop.priority(), Priority::Low);
         assert_eq!(HookEventName::Notification.priority(), Priority::Info);

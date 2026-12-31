@@ -44,6 +44,8 @@ pub struct SidebarSection {
     pub dismiss: Option<OneOrMany>,
     pub kill_session: Option<OneOrMany>,
     pub view_diff: Option<OneOrMany>,
+    pub set_aside: Option<OneOrMany>,
+    pub show_set_aside: Option<OneOrMany>,
     pub force_quit: Option<OneOrMany>,
 }
 
@@ -123,6 +125,10 @@ pub struct SidebarKeys {
     pub dismiss: Vec<KeyEvent>,
     pub kill_session: Vec<KeyEvent>,
     pub view_diff: Vec<KeyEvent>,
+    /// Set the selected session aside, or bring it back.
+    pub set_aside: Vec<KeyEvent>,
+    /// Show or hide the sessions that are set aside.
+    pub show_set_aside: Vec<KeyEvent>,
     pub force_quit: Vec<KeyEvent>,
 }
 
@@ -196,6 +202,8 @@ impl Default for SidebarKeys {
                 KeyEvent::new(KeyCode::Delete, KeyModifiers::NONE),
             ],
             view_diff: vec![KeyEvent::from(KeyCode::Char('v'))],
+            set_aside: vec![KeyEvent::from(KeyCode::Char('s'))],
+            show_set_aside: vec![KeyEvent::from(KeyCode::Char('S'))],
             force_quit: vec![KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)],
         }
     }
@@ -453,6 +461,8 @@ fn resolve_keybindings(keys: KeysSection) -> KeyBindings {
             dismiss: resolve(sb.dismiss, defaults.sidebar.dismiss),
             kill_session: resolve(sb.kill_session, defaults.sidebar.kill_session),
             view_diff: resolve(sb.view_diff, defaults.sidebar.view_diff),
+            set_aside: resolve(sb.set_aside, defaults.sidebar.set_aside),
+            show_set_aside: resolve(sb.show_set_aside, defaults.sidebar.show_set_aside),
             force_quit: resolve(sb.force_quit, defaults.sidebar.force_quit),
         },
         main_area: MainAreaKeys {

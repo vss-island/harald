@@ -197,6 +197,60 @@ def tabs(d):
     d.wait("Sessions (1)")
 
 
+def aside(d):
+    """A session set aside leaves the list, and a new message brings it back"""
+    new_session(d, "old work")
+    wait_status(d, "old-work", "done")
+    sidebar(d)
+    new_session(d, "new work")
+    wait_status(d, "new-work", "done")
+    sidebar(d)
+    d.key("1")
+    d.wait("You said: old work")
+    sidebar(d)
+    d.key("s")
+    d.wait("Sessions (1)")
+    d.wait("Set aside (1)")
+    d.wait("You said: new work")
+    d.key("S")
+    d.wait("old-work")
+    d.picture("aside")
+    d.restart()
+    d.wait("Set aside (1)")
+    d.wait("Sessions (1)")
+    d.click("Set aside")
+    d.click("old-work")
+    d.wait("You said: old work")
+    say(d, "one more thing")
+    d.wait("Sessions (2)")
+    d.wait("Set aside", gone=True)
+    wait_status(d, "old-work", "done")
+
+
+def aside_returns(d):
+    """A session set aside is not forgotten when it waits or runs into an error"""
+    new_session(d, "first")
+    say(d, "run: touch made")
+    d.wait("Do you want to proceed?")
+    d.wait("needs input")
+    sidebar(d)
+    d.key("s")
+    d.wait("Set aside (1)")
+    # Harald does not know after a restart that it waits, so it must be listed.
+    d.restart()
+    d.wait("Sessions (1)")
+    d.wait("Set aside", gone=True)
+
+    new_session(d, "second")
+    say(d, "fail: 3")
+    wait_status(d, "second", "running")
+    sidebar(d)
+    d.key("s")
+    d.wait("Set aside (1)")
+    d.wait("Sessions (2)")
+    wait_status(d, "second", "error")
+
+
 def changes(d):
     """The changes view shows new work, and comments on it reach Claude"""
     folder = Path(d.state()["folder"])
@@ -261,8 +315,8 @@ def publish(d):
           "the commit to reach the remote", screen=d.screen)
 
 
-SCENARIOS = [march, conversation, permission, background, attention, crash, leftovers, tabs, changes,
-             publish]
+SCENARIOS = [march, conversation, permission, background, attention, crash, leftovers, tabs, aside,
+             aside_returns, changes, publish]
 
 
 def git(d, *args):

@@ -11,9 +11,11 @@ The focus is on the sidebar when Harald starts. Many keys are the same as in a w
 | `j` / `↓` | Select next session |
 | `k` / `↑` | Select previous session |
 | `Enter` | Focus selected session in main area |
-| `1` to `9` | Open a session by its place in the list. `9` is the last one |
+| `1` to `9` | Open a session by its place in the list, without those set aside. `9` is the last one |
 | `Tab` | Switch to main area |
 | `v` | View the selected session's changes |
+| `s` | Set the selected session [aside](sessions.md#set-a-session-aside), or bring it back |
+| `S` | Show or hide the sessions that are set aside |
 | `d` | Dismiss attention alert for selected session |
 | `Ctrl+w` / `x` / `Delete` | Kill selected session, with its worktree and branch if it has its own. Harald asks first: `y` kills it, any other key keeps it |
 | `Ctrl+q` / `q` / `Ctrl+c` | Quit Harald (sessions keep running) |
@@ -32,7 +34,7 @@ The sidebar groups sessions by project. The current project is that of the selec
 
 ## Mouse
 
-Click a session to open it, a project's name to start one there, `+ Other project…` to choose another project, or a key's hint in the status bar to use it. In the changes view, click a line to select it and click it again to comment. The dialogs can be clicked too. Quitting and killing need the keyboard. Hold Shift (Option in iTerm2) to select text with the mouse.
+Click a session to open it, a project's name to start one there, `+ Other project…` to choose another project, `Set aside` to show or hide those sessions, or a key's hint in the status bar to use it. In the changes view, click a line to select it and click it again to comment. The dialogs can be clicked too. Quitting and killing need the keyboard. Hold Shift (Option in iTerm2) to select text with the mouse.
 
 ## Main area
 

@@ -335,11 +335,9 @@ async fn run_tui() -> Result<()> {
 
     // Reconnect to running sessions
     match app.session_manager.discover_hosted().await {
-        Ok(discovered) => app.active_session_id = discovered.first().cloned(),
+        Ok(_) => app.show_first_session(),
         Err(e) => tracing::warn!("could not look for running sessions: {:#}", e),
     }
-
-    app.select_active_session();
 
     // Re-create keyboard reader and hook listeners with the final channel
     // (The original event_tx was used for discovery; now wire up the real one)

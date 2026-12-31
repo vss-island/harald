@@ -23,13 +23,13 @@ use crate::input::term_keys;
 use crate::projects::{self, resolve_dir, Projects};
 use crate::provider::registry::ProviderRegistry;
 use crate::session::manager::SessionManager;
-use crate::session::model::{SessionId, SessionStatus};
+use crate::session::model::{Session, SessionId, SessionStatus};
 use crate::session::state_machine::{self, SessionEvent};
 use crate::tui::dialogs::{DialogField, DialogKeyLabels, DialogTarget, NewSessionDialog, TextInput};
 use crate::tui::layout::{self, Areas};
 use crate::tui::main_area::{next_logo_change, HostedArea, MainArea};
 use crate::tui::publish::{Progress, PublishDialog};
-use crate::tui::sidebar::{ProjectGroup, Sidebar, SidebarTarget};
+use crate::tui::sidebar::{Aside, ProjectGroup, Sidebar, SidebarTarget};
 use crate::tui::status_bar::StatusBar;
 use crate::tui::theme;
 
@@ -59,6 +59,8 @@ enum SidebarAction {
     Dismiss,
     KillSession,
     ViewDiff,
+    SetAside,
+    ShowSetAside,
 }
 
 fn resolve_sidebar_action(key: &KeyEvent, kb: &SidebarKeys) -> Option<SidebarAction> {
@@ -74,6 +76,8 @@ fn resolve_sidebar_action(key: &KeyEvent, kb: &SidebarKeys) -> Option<SidebarAct
         (&kb.dismiss, SidebarAction::Dismiss),
         (&kb.kill_session, SidebarAction::KillSession),
         (&kb.view_diff, SidebarAction::ViewDiff),
+        (&kb.set_aside, SidebarAction::SetAside),
+        (&kb.show_set_aside, SidebarAction::ShowSetAside),
     ];
     bindings.iter()
         .find(|(keys, _)| config::key_matches(key, keys))
@@ -160,7 +164,10 @@ pub struct App {
     pub attention_queue: AttentionQueue,
     pub active_session_id: Option<SessionId>,
     pub focus: Focus,
+    /// The selected session's place in `session_ids`.
     pub sidebar_index: usize,
+    /// Whether the sessions that are set aside are listed.
+    show_set_aside: bool,
     pub dialog: NewSessionDialog,
     /// Where the focus was before the dialog opened.
     focus_before_dialog: Focus,
@@ -224,6 +231,7 @@ impl App {
             active_session_id: None,
             focus: Focus::Sidebar,
             sidebar_index: 0,
+            show_set_aside: false,
             dialog: NewSessionDialog::default(),
             focus_before_dialog: Focus::Sidebar,
             projects: Projects::default(),
@@ -282,6 +290,17 @@ impl App {
             }
             event.hook_event_name = HookEventName::PermissionRequest;
         }
+        let brings_back = matches!(
+            event.hook_event_name,
+            HookEventName::UserPromptSubmit
+                | HookEventName::PermissionRequest
+                | HookEventName::PostToolUseFailure
+                | HookEventName::Stop
+                | HookEventName::StopFailure
+        );
+        if brings_back && self.is_set_aside(&session_id) {
+            self.bring_back(&session_id);
+        }
         let changed = self.attention_queue.process_event(&event);
 
         // Update session status via state machine
@@ -306,7 +325,10 @@ impl App {
         // A finished tool call may have changed files.
         let may_change_files = matches!(
             event.hook_event_name,
-            HookEventName::PostToolUse | HookEventName::PostToolUseFailure | HookEventName::Stop
+            HookEventName::PostToolUse
+                | HookEventName::PostToolUseFailure
+                | HookEventName::Stop
+                | HookEventName::StopFailure
         );
         if may_change_files && self.diff.as_ref().is_some_and(|v| v.session_id == session_id) {
             self.load_diff();
@@ -352,6 +374,10 @@ impl App {
         if ended {
             // Nobody can answer it any more.
             status_changed = self.attention_queue.remove(id);
+            let in_a_turn = self.session_manager.get(id).is_some_and(|s| s.status.is_in_a_turn());
+            if in_a_turn && self.is_set_aside(id) {
+                self.bring_back(id);
+            }
             if let Some(session) = self.session_manager.get_mut(id) {
                 if !matches!(session.status, SessionStatus::Stopped) {
                     if let Some(status) =
@@ -477,14 +503,14 @@ impl App {
             SidebarAction::NewSession => self.new_session(),
             SidebarAction::NewSessionIn => self.open_new_session_dialog(),
             SidebarAction::MoveDown => {
-                let count = self.session_manager.session_count();
+                let count = self.session_ids().len();
                 if count > 0 {
                     self.sidebar_index = (self.sidebar_index + 1) % count;
                     self.use_selected_project();
                 }
             }
             SidebarAction::MoveUp => {
-                let count = self.session_manager.session_count();
+                let count = self.session_ids().len();
                 if count > 0 {
                     self.sidebar_index = (self.sidebar_index + count - 1) % count;
                     self.use_selected_project();
@@ -520,23 +546,73 @@ impl App {
                 self.confirming_kill = self.session_ids().get(self.sidebar_index).cloned();
             }
             SidebarAction::ViewDiff => self.open_diff(),
+            SidebarAction::SetAside => self.toggle_selected_aside(),
+            SidebarAction::ShowSetAside => self.toggle_show_set_aside(),
         }
+    }
+
+    /// Set the selected session aside and go on with the next one, or bring it
+    /// back if it is set aside.
+    fn toggle_selected_aside(&mut self) {
+        let Some(id) = self.session_ids().get(self.sidebar_index).cloned() else { return };
+        if self.is_set_aside(&id) {
+            self.bring_back(&id);
+            return;
+        }
+        self.session_manager.set_aside(&id, true);
+        // The user has seen what it had to say. A prompt still counts, because
+        // the session can't go on without an answer.
+        self.attention_queue.dismiss_completion(&id);
+        self.attention_queue.dismiss_error(&id);
+        self.attention_queue.mark_seen(&id);
+
+        let open = self.open_session_ids();
+        self.sidebar_index = self.sidebar_index.min(open.len().saturating_sub(1));
+        if self.active_session_id.as_ref() == Some(&id) {
+            self.active_session_id = open.get(self.sidebar_index).cloned();
+        }
+        self.use_selected_project();
+    }
+
+    fn is_set_aside(&self, id: &SessionId) -> bool {
+        self.session_manager.get(id).is_some_and(|s| s.set_aside.is_some())
+    }
+
+    fn bring_back(&mut self, id: &SessionId) {
+        self.keep_selection(|app| app.session_manager.set_aside(id, false));
+    }
+
+    fn toggle_show_set_aside(&mut self) {
+        self.keep_selection(|app| app.show_set_aside = !app.show_set_aside);
+        self.use_selected_project();
+    }
+
+    /// Do something that changes the list, with the same session selected
+    /// after it if that is still listed.
+    fn keep_selection(&mut self, change: impl FnOnce(&mut Self)) {
+        let selected = self.session_ids().get(self.sidebar_index).cloned();
+        change(self);
+        let ids = self.session_ids();
+        self.sidebar_index = selected
+            .and_then(|id| ids.iter().position(|other| *other == id))
+            .unwrap_or(self.sidebar_index.min(ids.len().saturating_sub(1)));
     }
 
     /// Open another session if the key asks for one, the way browsers switch
     /// tabs: the next, the previous, or one by number, where 9 is the last.
     fn switch_session(&mut self, key: &KeyEvent) -> bool {
         let keys = &self.keybindings.main_area;
-        let ids = self.session_ids();
+        // The ones set aside are out of the way here too.
+        let ids = self.open_session_ids();
         let count = ids.len();
         let current = match self.focus {
             Focus::MainArea => ids.iter().position(|id| Some(id) == self.active_session_id.as_ref()),
-            _ => Some(self.sidebar_index),
+            _ => Some(self.sidebar_index).filter(|&i| i < count),
         };
         let index = if config::key_matches(key, &keys.next_session) {
             current.map_or(0, |i| (i + 1) % count.max(1))
         } else if config::key_matches(key, &keys.previous_session) {
-            current.map_or(0, |i| (i + count.max(1) - 1) % count.max(1))
+            current.map_or(count.saturating_sub(1), |i| (i + count - 1) % count)
         } else {
             match key.code {
                 KeyCode::Char('9') if key.modifiers == KeyModifiers::ALT => count.saturating_sub(1),
@@ -1020,6 +1096,7 @@ impl App {
                         self.new_session();
                     }
                 }
+                Some(SidebarTarget::Aside) => self.toggle_show_set_aside(),
                 Some(SidebarTarget::Button) => {
                     self.leave_diff();
                     self.open_new_session_dialog();
@@ -1286,14 +1363,10 @@ impl App {
 
         // Fix active session and sidebar index
         if self.active_session_id.as_ref() == Some(&id) {
-            self.active_session_id = self.session_ids().first().cloned();
+            self.active_session_id = self.open_session_ids().first().cloned();
         }
-        let count = self.session_manager.session_count();
-        if count > 0 {
-            self.sidebar_index = self.sidebar_index.min(count - 1);
-        } else {
-            self.sidebar_index = 0;
-        }
+        let count = self.session_ids().len();
+        self.sidebar_index = self.sidebar_index.min(count.saturating_sub(1));
     }
 
     /// Drain buffer files for all sessions — fallback for when socket delivery fails.
@@ -1366,18 +1439,29 @@ impl App {
         Instant::now().duration_since(self.last_keypress) > self.idle_threshold
     }
 
+    /// Show the first session in the list when Harald starts.
+    pub fn show_first_session(&mut self) {
+        self.active_session_id = self.open_session_ids().first().cloned();
+        self.select_active_session();
+    }
+
     /// Point the sidebar at the session that is on screen.
     pub fn select_active_session(&mut self) {
+        if self.active_session_id.as_ref().is_some_and(|id| self.is_set_aside(id)) {
+            // Otherwise, a key would do something to another session.
+            self.show_set_aside = true;
+        }
         let ids = self.session_ids();
         if let Some(index) = ids.iter().position(|id| self.active_session_id.as_ref() == Some(id)) {
             self.sidebar_index = index;
         }
     }
 
-    /// Projects and their sessions, both in the order they were started. The
-    /// current project is always there.
+    /// Projects and their sessions, both in the order they were started, without
+    /// the sessions that are set aside. The current project is always there.
     fn projects_with_sessions(&self) -> Vec<(PathBuf, Vec<SessionId>)> {
-        let mut sessions: Vec<_> = self.session_manager.sessions().collect();
+        let mut sessions: Vec<_> =
+            self.session_manager.sessions().filter(|s| s.set_aside.is_none()).collect();
         sessions.sort_by_key(|s| (s.created_at, &s.id.0));
         let mut projects: Vec<(PathBuf, Vec<SessionId>)> = Vec::new();
         for session in sessions {
@@ -1392,9 +1476,26 @@ impl App {
         projects
     }
 
-    /// Session IDs in the order of the sidebar.
+    /// The sessions listed in the sidebar, from top to bottom.
     fn session_ids(&self) -> Vec<SessionId> {
+        let mut ids = self.open_session_ids();
+        if self.show_set_aside {
+            ids.extend(self.set_aside_sessions().iter().map(|s| s.id.clone()));
+        }
+        ids
+    }
+
+    /// The sessions that are not set aside, in the order of the sidebar.
+    fn open_session_ids(&self) -> Vec<SessionId> {
         self.projects_with_sessions().into_iter().flat_map(|(_, ids)| ids).collect()
+    }
+
+    /// The sessions that are set aside, the latest first.
+    fn set_aside_sessions(&self) -> Vec<&Session> {
+        let mut sessions: Vec<_> =
+            self.session_manager.sessions().filter(|s| s.set_aside.is_some()).collect();
+        sessions.sort_by_key(|s| std::cmp::Reverse((s.set_aside, s.created_at, &s.id.0)));
+        sessions
     }
 
     /// Note whether the logo is on screen in this area, and return how long
@@ -1469,7 +1570,7 @@ impl App {
 
     /// The sidebar as it is now, for drawing it or for finding what was clicked.
     fn with_sidebar<T>(&self, f: impl FnOnce(Sidebar) -> T) -> T {
-        let ids = self.session_ids();
+        let ids = self.open_session_ids();
         let sessions: Vec<_> = ids.iter().filter_map(|id| self.session_manager.get(id)).collect();
         let keys = &self.keybindings.sidebar;
         let projects = self.projects_with_sessions();
@@ -1505,7 +1606,17 @@ impl App {
             self.sidebar_index,
             self.focus == Focus::Sidebar,
         );
-        f(sidebar.groups(&groups).button("+ Other project…", &other_key))
+        let aside = self.set_aside_sessions();
+        let aside = Aside {
+            sessions: &aside,
+            shown: self.show_set_aside,
+            action: format!(
+                "{} {}",
+                if self.show_set_aside { "hide" } else { "show" },
+                config::format_key(&keys.show_set_aside[0]),
+            ),
+        };
+        f(sidebar.groups(&groups).aside(aside).button("+ Other project…", &other_key))
     }
 
     /// Keys shown in the status bar, and what clicking them does.
@@ -1543,9 +1654,14 @@ impl App {
                 hints.retain(|(_, action)| !matches!(action, HintAction::KeyOnly));
                 hints[0] = hint(&main_area.new_session, "new", HintAction::MainArea);
                 hints.rotate_right(1);
-                if self.session_manager.session_count() > 1 {
+                if self.open_session_ids().len() > 1 {
                     hints.insert(2, hint(&main_area.next_session, "next", HintAction::MainArea));
                 }
+            } else {
+                let selected = self.session_ids().get(self.sidebar_index).cloned();
+                let aside = selected.is_some_and(|id| self.is_set_aside(&id));
+                let label = if aside { "bring back" } else { "aside" };
+                hints.insert(4, hint(&sidebar.set_aside, label, HintAction::Sidebar));
             }
             hints
         }
@@ -1897,6 +2013,118 @@ mod tests {
         app.handle_key(press('x')).await;
         app.handle_key(press('y')).await;
         assert_eq!(app.pending_kill, Some(sid("s1")));
+    }
+
+    fn press(key: char) -> KeyEvent {
+        KeyEvent::from(KeyCode::Char(key))
+    }
+
+    /// An app with the finished sessions s1 to s3, showing s2.
+    fn app_with_finished_sessions() -> App {
+        let mut app = make_app();
+        for id in ["s1", "s2", "s3"] {
+            add_fake_session(&mut app, id);
+            app.handle_hook_event(make_hook(id, HookEventName::Stop));
+        }
+        app.active_session_id = Some(sid("s2"));
+        app.select_active_session();
+        app
+    }
+
+    #[tokio::test]
+    async fn a_session_set_aside_makes_way_for_the_next() {
+        let mut app = app_with_finished_sessions();
+        app.handle_key(press('s')).await;
+        assert_eq!(app.session_ids(), [sid("s1"), sid("s3")]);
+        assert_eq!((app.sidebar_index, app.active_session_id.clone()), (1, Some(sid("s3"))));
+        assert!(app.attention_queue.get(&sid("s2")).is_none());
+        // The list with it is hidden until the user asks for it.
+        app.handle_key(press('S')).await;
+        assert_eq!(app.session_ids(), [sid("s1"), sid("s3"), sid("s2")]);
+        // Numbers and next/previous leave it out.
+        app.handle_key(press('9')).await;
+        assert_eq!(app.active_session_id, Some(sid("s3")));
+        let next = app.keybindings.main_area.next_session[0];
+        app.handle_key(next).await;
+        assert_eq!(app.active_session_id, Some(sid("s1")));
+
+        // The same key brings it back, and it stays selected.
+        app.focus = Focus::Sidebar;
+        app.sidebar_index = 2;
+        app.handle_key(press('s')).await;
+        assert_eq!(app.session_ids(), [sid("s1"), sid("s2"), sid("s3")]);
+        assert_eq!(app.sidebar_index, 1);
+
+        // With all of them set aside, there is nothing on screen.
+        app.handle_key(press('S')).await;
+        for _ in 0..4 {
+            app.handle_key(press('s')).await;
+        }
+        assert!(app.session_ids().is_empty() && app.active_session_id.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_session_set_aside_comes_back_when_something_happens() {
+        use HookEventName::*;
+        for (event, comes_back) in [
+            (UserPromptSubmit, true),
+            (PermissionRequest, true),
+            (PostToolUseFailure, true),
+            (Stop, true),
+            (StopFailure, true),
+            (Notification, false),
+            (PostToolUse, false),
+        ] {
+            let mut app = app_with_finished_sessions();
+            app.sidebar_index = 0;
+            app.handle_key(press('s')).await;
+            // Now s2 is selected, and stays so.
+            app.last_keypress = Instant::now();
+            app.handle_hook_event(make_hook("s1", event.clone()));
+            assert_eq!(app.session_ids().contains(&sid("s1")), comes_back, "{event:?}");
+            assert_eq!(app.session_ids()[app.sidebar_index], sid("s2"), "{event:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_session_set_aside_comes_back_when_its_program_ends_during_a_turn() {
+        use HookEventName::*;
+        for (event, comes_back) in
+            [(UserPromptSubmit, true), (PermissionRequest, true), (Stop, false)]
+        {
+            let mut app = app_with_finished_sessions();
+            app.last_keypress = Instant::now();
+            app.handle_hook_event(make_hook("s1", event.clone()));
+            app.sidebar_index = 0;
+            app.handle_key(press('s')).await;
+            assert!(app.is_set_aside(&sid("s1")));
+
+            let paths = crate::host::spec::HostPaths::new(std::path::Path::new("/tmp"), "s1");
+            app.session_manager.insert_test_client(sid("s1"), HostClient::lost(&paths, ""));
+            app.handle_session_update(&sid("s1"));
+            assert_eq!(app.is_set_aside(&sid("s1")), !comes_back, "{event:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_prompt_in_a_session_set_aside_still_counts() {
+        let mut app = app_with_finished_sessions();
+        app.last_keypress = Instant::now();
+        app.handle_hook_event(make_hook("s1", HookEventName::PermissionRequest));
+        app.sidebar_index = 0;
+        app.handle_key(press('s')).await;
+        assert!(app.attention_queue.get(&sid("s1")).is_some());
+        // But it does not pull the user back.
+        assert_ne!(app.attention_queue.next_to_show().map(|e| &e.session_id), Some(&sid("s1")));
+    }
+
+    #[tokio::test]
+    async fn the_session_on_screen_is_listed_before_a_key_acts_on_it() {
+        let mut app = app_with_finished_sessions();
+        app.handle_key(press('s')).await;
+        app.active_session_id = Some(sid("s2"));
+        app.select_active_session();
+        assert_eq!(app.session_ids()[app.sidebar_index], sid("s2"));
     }
 
     #[tokio::test]

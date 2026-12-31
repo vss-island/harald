@@ -5,6 +5,7 @@ It answers by fixed rules on the last message:
     run: <command>        asks to use the Bash tool
     write: <file> <text>  asks to use the Write tool
     slow: <seconds>       answers after that time
+    fail: <seconds>       returns an API error after that time
     anything else         answers "You said: <message>"
 
 After a tool has run it answers "Tool finished: <first line>" or "Tool failed: ...".
@@ -85,8 +86,8 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def reply(self, data, kind="application/json"):
-        self.send_response(200)
+    def reply(self, data, kind="application/json", status=200):
+        self.send_response(status)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -105,6 +106,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(b'{"input_tokens": 10}')
         if "/v1/messages" not in self.path:
             return self.reply(b"{}")
+        kind, _, rest = last_message(body)[0].partition(": ")
+        if kind == "fail":
+            time.sleep(float(rest))
+            error = {"type": "invalid_request_error", "message": "failed on request"}
+            return self.reply(json.dumps({"type": "error", "error": error}).encode(), status=400)
         block = answer(body, working_dir)
         stop = "tool_use" if block["type"] == "tool_use" else "end_turn"
         message = {

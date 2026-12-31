@@ -36,6 +36,21 @@ pub enum SessionStatus {
     Error { message: String },
 }
 
+impl SessionStatus {
+    /// Whether the session can't go on without an answer from the user.
+    pub fn waits_for_answer(&self) -> bool {
+        matches!(
+            self,
+            Self::NeedsAttention { reason: AttentionReason::PermissionPrompt { .. }, .. }
+        )
+    }
+
+    /// Whether the session still has something to finish.
+    pub fn is_in_a_turn(&self) -> bool {
+        matches!(self, Self::Running { .. }) || self.waits_for_answer()
+    }
+}
+
 /// Why a session needs human attention.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AttentionReason {
@@ -67,6 +82,9 @@ pub struct Session {
     pub repo_path: Option<PathBuf>,
     /// The name is a placeholder until the user's first message.
     pub unnamed: bool,
+    /// When the user set it aside, in seconds since the Unix epoch. It is then
+    /// listed apart from the others, until something happens in it.
+    pub set_aside: Option<u64>,
     pub status: SessionStatus,
     pub created_at: Instant,
 }
@@ -88,6 +106,7 @@ impl Session {
             worktree_path: None,
             repo_path: None,
             unnamed: false,
+            set_aside: None,
             status: SessionStatus::Starting,
             created_at: Instant::now(),
         }

@@ -14,6 +14,7 @@ Harald lets you run multiple Claude Code sessions from a single terminal. It mon
 - **Auto-switch** — When you're idle in the sidebar, Harald automatically brings the most critical session to the foreground, once per alert
 - **Embedded terminal** — Interact directly with the active session; keystrokes are forwarded to Claude Code
 - **Changes view** — Review what a session has changed, comment on lines for Claude to act on, then commit, push and open a pull request
+- **Set sessions aside** — Keep the list short without ending anything; a session comes back when something happens in it
 - **Worktrees** — Give a session its own git worktree and branch, so that sessions don't edit the same files
 - **Session persistence** — Sessions run outside Harald, so they survive Harald restarts or crashes
 - **Event buffering** — If Harald goes down, hook events buffer to disk and are drained on restart
