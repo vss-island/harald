@@ -1,0 +1,14 @@
+# The documentation as a website, made by https://github.com/vss-island/kozuki
+title = "Herald"
+repo = "https://github.com/vss-island/herald"
+source = "docs"
+out = "target/docs"
+base = "/herald/"
+
+[[action]]
+label = "Get started"
+page = "start.md"
+
+[[action]]
+label = "All keys"
+page = "keys.md"

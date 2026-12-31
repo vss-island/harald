@@ -1,0 +1,27 @@
+# Herald
+
+Run many Claude Code sessions in one terminal. Herald watches all of them and brings up the one that needs you: a question about a permission, an error, or a finished task.
+
+```sh
+git clone https://github.com/vss-island/herald && cd herald
+cargo build --release
+./target/release/herald
+```
+
+## What it does
+
+- **[Shows who needs you](how-it-works.md#what-comes-first).** Errors come first, then questions about permissions, then finished tasks.
+- **[Keeps sessions running](how-it-works.md#when-herald-stops).** They run outside of Herald, so they survive when it quits or crashes.
+- **[Shows what changed](changes.md).** Read the changes of a session, comment on lines, and hand the comments back to Claude.
+- **[Works with or without tmux](native.md).** Herald can also run sessions itself.
+
+## Find your way
+
+| You want to | Read |
+| --- | --- |
+| Start your first session | [Get started](start.md) |
+| Look up a key | [Keys and mouse](keys.md) |
+| Review, commit and push what a session did | [Review changes](changes.md) |
+| Do without tmux | [Run without tmux](native.md) |
+| Change a key | [Settings](settings.md) |
+| Know what happens inside | [How it works](how-it-works.md) |
