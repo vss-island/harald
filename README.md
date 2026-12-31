@@ -34,7 +34,7 @@ Herald lets you run multiple Claude Code sessions from a single terminal. It mon
 
 ## Prerequisites
 
-- **tmux** 3.0+ — `brew install tmux` (macOS) or `apt install tmux` (Linux). Not needed with the [native backend](#running-without-tmux)
+- **tmux** 3.0+ — `brew install tmux` (macOS) or `apt install tmux` (Linux). Not needed with the [native backend](docs/native.md)
 - **Claude Code** CLI — `claude` must be available in your PATH
 - **Python 3** — passes events from Claude Code to Herald
 - **Rust** 1.92+ — only needed to build from source
@@ -57,112 +57,17 @@ Once Herald is running:
 4. When a session needs attention, it appears in the main area. Type your response directly.
 5. Press **Ctrl+g** to return to the sidebar and check on other sessions, **Ctrl+t** to start another one, or **Option+Shift+]** (Alt+Shift+] on Linux) to move to the next one.
 
-## Keybindings
+## Documentation
 
-Sessions work like browser tabs, with the keys a browser uses where possible. Terminals keep Cmd shortcuts and `Ctrl+Tab` for their own tabs, so Herald uses Ctrl or Option instead. On a Mac, Alt is the Option key; in Terminal and iTerm2, first [set Option to act as Meta](https://code.claude.com/docs/en/terminal-config#enable-option-key-shortcuts-on-macos). In Ghostty, add `macos-option-as-alt = true` to its config, unless your keyboard layout is U.S., where that is the default.
+The documentation is at <https://vss-island.github.io/harald/>, and in [`docs`](docs/index.md):
 
-### Anywhere except in dialogs and the changes view
+- [Keys and mouse](docs/keys.md)
+- [Review, commit and push changes](docs/changes.md)
+- [Run without tmux](docs/native.md)
+- [Settings](docs/settings.md)
+- [How it works](docs/how-it-works.md)
 
-| Key | Action |
-|-----|--------|
-| `Ctrl+t` | New session in the current project |
-| `Alt+Shift+]` / `Ctrl+PageDown` | Next session |
-| `Alt+Shift+[` / `Ctrl+PageUp` | Previous session |
-| `Alt+1` to `Alt+8` | Open that session, counting from the top of the sidebar |
-| `Alt+9` | Open the last session |
-
-Without that Option setting, the Alt keys type characters such as `’` and `¡` instead. `Ctrl+g` and then a number opens a session whatever the setting. In Mac Terminal, `Ctrl+PageDown` and `Ctrl+PageUp` arrive as plain `PageDown` and `PageUp`, so they don't switch sessions.
-
-`Ctrl+t` no longer reaches Claude Code, which uses it to show or hide its task list. To give it back, set `new_session = "ctrl+\\"` under `[keys.main_area]` in `herald.toml`. The keys for the next and previous session are `next_session` and `previous_session` there.
-
-### Sidebar (default focus)
-
-| Key | Action |
-|-----|--------|
-| `Ctrl+t` / `n` / `Ctrl+\` | New session in the current project |
-| `Ctrl+n` / `N` | New session in another project, in a new worktree, or with a name of your choice |
-| `j` / `↓` | Select next session |
-| `k` / `↑` | Select previous session |
-| `Enter` | Focus selected session in main area |
-| `1` to `9` | Same as with Alt |
-| `Tab` | Switch to main area |
-| `v` | View the selected session's changes |
-| `d` | Dismiss attention alert for selected session |
-| `Ctrl+w` / `x` / `Delete` | Kill selected session. Herald asks first: `y` kills it, any other key keeps it. If it has a worktree of its own, that and its branch are deleted too |
-| `Ctrl+q` / `q` / `Ctrl+c` | Quit Herald (sessions keep running) |
-
-The sidebar groups sessions by project. The current project is that of the selected session. When Herald starts, it is the folder you started it in, or the last project you used if that folder is not in a git repository. A new session also uses a new worktree if the last session in that project did.
-
-### Mouse
-
-Click a session to open it, a project's name to start one there, `+ Other project…` to choose another project, or a key's hint in the status bar to use it. In the changes view, click a line to select it and click it again to comment. The dialogs can be clicked too. Quitting and killing need the keyboard. Hold Shift (Option in iTerm2) to select text with the mouse.
-
-### Main area
-
-| Key | Action |
-|-----|--------|
-| `Ctrl+g` | Return to sidebar |
-| `Ctrl+t` / `Ctrl+\` | New session in the same project |
-| `PageUp` / `PageDown` | Scroll |
-| Any other key | Forwarded to the active Claude Code session. That includes `Ctrl+w`, which deletes a word there, so close a session from the sidebar |
-
-### Changes
-
-Press `v` in the sidebar to see what a session has changed, new files included. The view updates as the session works.
-
-| Key | Action |
-|-----|--------|
-| `j` / `k`, `PageDown` / `PageUp` | Move |
-| `n` / `p` | Next or previous file |
-| `g` / `G` | First or last line |
-| `Tab` | Switch between uncommitted changes and everything on the branch |
-| `P` | Commit all changes, and optionally push them and open a pull request |
-| `Ctrl+r` / `r` | Refresh |
-| `c` | Comment on the line or file, or change its comment (save it empty to remove it) |
-| `s` | Open the session to give it the comments: `Ctrl+s` there puts them in the prompt, ready to submit |
-| `Esc` / `q` / `v` | Close |
-
-`P` first shows what it is going to commit and where it will go. It never pushes to the remote's main branch, so use a session with its own worktree for that. Pull requests need the [GitHub CLI](https://cli.github.com) (`gh`), signed in.
-
-The keys can be changed under `[keys.diff]` in `herald.toml`.
-
-## Running without tmux
-
-Herald can run sessions itself, without tmux. This is new, so tmux is still the default. To try it once:
-
-```bash
-HERALD_BACKEND=native herald
-```
-
-To keep it on, add this to `herald.toml`:
-
-```toml
-[sessions]
-backend = "native"
-```
-
-Each session then gets its own small background process, which keeps Claude Code running when Herald quits or crashes. Compared with tmux, sessions fill the whole main area, all keys are passed on, and output is drawn as it arrives.
-
-The setting only decides where new sessions run. Sessions already open in the other backend stay in the list. Sessions end when the computer restarts; Herald then lists them as stopped and keeps their worktrees.
-
-## How It Works
-
-Herald combines three mechanisms:
-
-1. **tmux** handles terminal emulation and process lifecycle. Each Claude Code session runs in its own tmux window, and Herald reads the visible one with `tmux capture-pane`. With the native backend, a background Herald process per session does this job and streams output to Herald over a Unix socket.
-
-2. **Claude Code hooks** provide structured events. Herald registers hook scripts that fire on permission requests, tool errors, completions, and other lifecycle events. Events are delivered over Unix domain sockets.
-
-3. **Attention queue** prioritizes what to show you. Events are classified into four tiers:
-
-   | Priority | Events | Behavior |
-   |----------|--------|----------|
-   | CRITICAL | Tool errors | Surface immediately |
-   | HIGH | Permission prompts | Surface immediately |
-   | LOW | Session completions | Surface when idle |
-   | INFO | Status updates | Sidebar indicator only |
-
-   The queue includes debouncing (2s), per-session fairness cooldowns (5s), and stale entry aging (30s visual indicator, 5min expiry).
+[Kozuki](https://github.com/vss-island/kozuki) makes the website: `kozuki build` writes it to `target/docs`, and `kozuki check` only looks for broken links.
 
 ## Building from Source
 
@@ -193,7 +98,7 @@ herald/
 ├── scripts/
 │   ├── herald-hook.py       # Hook script (Python, primary)
 │   └── herald-hook.sh       # Hook script (Bash, fallback)
-└── docs/
+└── docs/                    # Documentation; SUMMARY.md is the menu of the website
     ├── problem-statement.md  # Why Herald exists
     ├── spec.md               # Full technical specification
     └── design-approaches.md  # Architecture decision record

@@ -1,0 +1,274 @@
+"""Walk through Herald's main features with the real Claude Code.
+
+Each scenario gets a Herald of its own, so they run at the same time. Add one by
+writing a function below that takes a Drive, and listing it in SCENARIOS.
+"""
+
+import subprocess
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from drive import Drive, Failure, until
+
+# Claude Code's input line is ready when this shows.
+READY = "manual mode on"
+
+
+def new_session(d, message=None):
+    d.key("n")
+    d.wait("TERMINAL")
+    d.wait(READY)
+    if message:
+        say(d, message)
+        d.wait(f"You said: {message}")
+
+
+def say(d, message):
+    d.type(message)
+    d.wait(message)
+    d.key("Enter")
+
+
+def approve(d, question):
+    d.wait(question)
+    # Claude Code ignores keys that arrive just as a question shows.
+    def answered():
+        if question not in d.screen():
+            return True
+        time.sleep(0.5)
+        d.key("Enter")
+        return False
+    until(answered, "the approval to be accepted", screen=d.screen)
+
+
+def sidebar(d):
+    d.key("C-g")
+    d.wait("SIDEBAR")
+
+
+def conversation(d):
+    """A session starts, answers, and is named after its first message"""
+    new_session(d, "please add a cart")
+    d.wait("add-cart [done]")
+
+
+def permission(d):
+    """A permission prompt shows as needing input, and can be approved"""
+    # The status is cut off after a longer name.
+    new_session(d, "cart")
+    say(d, "write: cart.txt two apples")
+    d.wait("Do you want to create cart.txt?")
+    d.wait("needs input")
+    d.picture("permission")
+    approve(d, "Do you want to create cart.txt?")
+    d.wait("Tool finished")
+    d.wait("[done]")
+    file = Path(d.state()["folder"]) / "cart.txt"
+    if file.read_text() != "two apples\n":
+        raise Failure(f"cart.txt holds {file.read_text()!r}")
+
+
+def background(d):
+    """A session in the background asks for attention, and a click opens it"""
+    new_session(d, "first job")
+    say(d, "slow: 4")
+    d.wait("first-job [running]")
+    sidebar(d)
+    new_session(d, "second task")
+    d.wait("first-job [done]")
+    d.wait("2 need attention")
+    d.picture("two-sessions")
+    d.click("first-job")
+    d.wait("You said: slow: 4")
+
+
+def attention(d):
+    """A prompt that was left stays on the attention list, and does not pull back"""
+    new_session(d)
+    say(d, "run: touch made")
+    d.wait("Do you want to proceed?")
+    # Claude Code shows a prompt before it tells Herald. One that Herald hears of
+    # after the user has left is news, and Herald rightly opens it.
+    d.wait("1 need attention")
+    sidebar(d)
+    # Longer than Herald takes to look for events that it has missed, and than it
+    # waits before it opens a session for somebody who does nothing.
+    end = time.monotonic() + 7
+    while time.monotonic() < end:
+        screen = d.screen()
+        if "1 need attention" not in screen:
+            raise Failure(f"the prompt left the attention list:\n{screen}")
+        if "SIDEBAR" not in screen:
+            raise Failure(f"Herald went back to a session that was just left:\n{screen}")
+        time.sleep(0.1)
+    d.key("Enter")
+    d.wait("TERMINAL")
+    approve(d, "Do you want to proceed?")
+    d.wait("Tool finished")
+    # The next one counts too, however soon it comes.
+    say(d, "run: touch again")
+    d.wait("Do you want to proceed?")
+    d.wait("1 need attention")
+
+
+def crash(d):
+    """Sessions work on while Herald is gone, and killing one removes it"""
+    new_session(d, "remember")
+    say(d, "slow: 1")
+    d.wait("[running]")
+    d.crash()
+    # Claude Code finishes, finds nobody to tell, and leaves a note.
+    until(lambda: any('"Stop"' in note.read_text() for note in d.root.glob("**/*.buffer")),
+          "Claude Code to finish without Herald")
+    d.launch()
+    d.wait("You said: slow: 1")
+    d.wait("[done]")
+    d.key("Enter")
+    d.wait("TERMINAL")
+    say(d, "still there")
+    d.wait("You said: still there")
+    sidebar(d)
+    d.key("x")
+    d.wait("y: kill")
+    d.key("y")
+    d.wait("Sessions (0)")
+
+
+def tabs(d):
+    """Sessions open, switch and close with browser keys"""
+    new_session(d, "talk one")
+    # Herald ignores a repeat of the key for a second.
+    time.sleep(1.2)
+    d.key("C-t")
+    d.wait("2 sessions")
+    d.wait(READY)
+    say(d, "talk two")
+    d.wait("You said: talk two")
+    for key, shown in (("M-}", "one"), ("M-{", "two"), ("M-1", "one"), ("M-9", "two")):
+        d.key(key)
+        d.wait(f"You said: talk {shown}")
+    sidebar(d)
+    d.key("C-w")
+    d.wait("y: kill")
+    d.key("y")
+    d.wait("1 sessions")
+
+
+def changes(d):
+    """The changes view shows new work, and comments on it reach Claude"""
+    folder = Path(d.state()["folder"])
+    new_session(d, "look around")
+    (folder / "made.txt").write_text("hello\n")
+    sidebar(d)
+    d.key("v")
+    d.wait("made.txt")
+    d.wait("+hello")
+    d.key("c")
+    d.wait("Comment:")
+    d.type("say goodbye")
+    d.wait("say goodbye")
+    d.key("Enter")
+    d.wait("1 comment")
+    d.picture("changes")
+    d.key("s")
+    d.wait("TERMINAL")
+    d.key("C-s")
+    d.wait("Pasted text")
+    d.key("Enter")
+    d.wait("You said: <pasted_content")
+    d.wait("say goodbye")
+
+
+def publish(d):
+    """Work in a worktree is committed and pushed to a remote"""
+    folder = Path(d.state()["folder"])
+    remote = d.root / "remote.git"
+    git(d, "init", "-q", "--bare", str(remote))
+    git(d, "remote", "add", "origin", str(remote))
+    git(d, "push", "-q", "origin", "main")
+    d.key("N")
+    d.wait("New worktree")
+    d.key("Tab", "Space")
+    d.wait("(•) New worktree")
+    d.key("Enter")
+    d.wait("TERMINAL")
+    # The worktree is a new folder, so Claude Code asks whether to trust it.
+    until(lambda: READY in d.screen() or "trust" in d.screen(), "Claude Code", screen=d.screen)
+    if READY not in d.screen():
+        approve(d, "trust")
+        d.wait(READY)
+    say(d, "write: cart.txt two apples")
+    approve(d, "Do you want to create cart.txt?")
+    d.wait("Tool finished")
+    if (folder / "cart.txt").exists():
+        raise Failure("the file landed in the project instead of the worktree")
+    sidebar(d)
+    d.key("v")
+    d.wait("cart.txt")
+    d.key("P")
+    d.wait("Publish Changes")
+    d.key("Down")
+    d.wait("▸ Commit and push")
+    d.key("Enter")
+    d.wait("A cart.txt")
+    d.picture("publish")
+    d.key("Enter")
+    until(lambda: "cart.txt" in git(d, "--git-dir", str(remote), "log", "--branches=herald/*",
+                                    "--name-only", "--format="),
+          "the commit to reach the remote", screen=d.screen)
+
+
+SCENARIOS = [conversation, permission, background, attention, crash, tabs, changes, publish]
+
+
+def git(d, *args):
+    out = subprocess.run(["git", *args], cwd=d.state()["folder"], env=d.git_env(),
+                         capture_output=True, text=True)
+    if out.returncode:
+        raise Failure(f"git {args[0]}: {out.stderr.strip()}")
+    return out.stdout
+
+
+def check(args):
+    def run(scenario):
+        name = scenario.__name__
+        d = Drive(f"{args.name}-{name}")
+
+        def picture(label):
+            if args.shots:
+                d.shot(Path(args.shots) / f"{label}.png")
+
+        d.picture = picture
+        began = time.monotonic()
+        problem = None
+        try:
+            d.start(None, args.backend, args.size, args.binary)
+            scenario(d)
+        except (Failure, OSError) as error:
+            problem = f"{error}\n{d.log()}"
+            try:
+                picture(f"failed-{name}")
+            except (Failure, OSError, subprocess.SubprocessError):
+                pass  # The text of the screen is in the message already.
+        finally:
+            # Not one with the same name that was already running.
+            if d.started:
+                d.stop()
+        took = time.monotonic() - began
+        print(f"{'FAILED' if problem else 'ok':6} {scenario.__doc__} ({took:.1f} s)", flush=True)
+        if problem:
+            print(problem, flush=True)
+        return problem is None
+
+    unknown = set(args.only) - {s.__name__ for s in SCENARIOS}
+    if unknown:
+        print(f"no such scenario: {', '.join(sorted(unknown))}")
+        return 2
+
+    # Three at a time, because each one runs a whole Claude Code or two.
+    with ThreadPoolExecutor(3) as pool:
+        chosen = [s for s in SCENARIOS if not args.only or s.__name__ in args.only]
+        results = list(pool.map(run, chosen))
+    print(f"{sum(results)} of {len(results)} scenarios passed with the {args.backend} backend")
+    return 0 if all(results) else 1

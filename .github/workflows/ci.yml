@@ -32,3 +32,20 @@ jobs:
 
       - name: Clippy
         run: cargo clippy -- -D warnings
+
+      - name: Install Claude Code and tmux
+        run: |
+          npm install -g @anthropic-ai/claude-code@2.1.358
+          command -v tmux || brew install tmux
+
+      # Uses the real Claude Code with a stand-in for its API, so no account.
+      - name: Walk through Herald
+        run: python3 scripts/drive/drive.py check --binary target/release/herald --shots shots
+
+      - name: Keep the pictures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screens-${{ matrix.os }}
+          path: shots
+          if-no-files-found: ignore
