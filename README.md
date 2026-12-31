@@ -71,7 +71,7 @@ Sessions work like browser tabs, with the keys a browser uses where possible. Te
 | `Alt+1` to `Alt+8` | Open that session, counting from the top of the sidebar |
 | `Alt+9` | Open the last session |
 
-Without that Option setting, the Alt keys type characters such as `’` and `¡` instead. `Ctrl+g` and then a number opens a session whatever the setting. In Mac Terminal, `Ctrl+PageDown` and `Ctrl+PageUp` arrive as plain `PageDown` and `PageUp`, so they scroll instead of switching sessions.
+Without that Option setting, the Alt keys type characters such as `’` and `¡` instead. `Ctrl+g` and then a number opens a session whatever the setting. In Mac Terminal, `Ctrl+PageDown` and `Ctrl+PageUp` arrive as plain `PageDown` and `PageUp`, so they don't switch sessions.
 
 `Ctrl+t` no longer reaches Claude Code, which uses it to show or hide its task list. To give it back, set `new_session = "ctrl+\\"` under `[keys.main_area]` in `herald.toml`. The keys for the next and previous session are `next_session` and `previous_session` there.
 
