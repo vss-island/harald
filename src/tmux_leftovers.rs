@@ -39,9 +39,11 @@ fn parse(panes: &str) -> Vec<Leftover> {
                 return None;
             };
             let option = |i: usize| options.iter().skip(i).find(|o| !o.is_empty()).copied();
-            // The first two hold the session's id. A shell is what remains after
-            // Claude Code has ended.
-            if options.iter().take(2).all(|id| id.is_empty()) || is_shell(command) {
+            // The first two hold the session's id. After Claude Code has ended,
+            // its pane has a shell, or whatever the user runs there. That may
+            // be Harald itself.
+            let ended = is_shell(command) || matches!(command, "harald" | "herald");
+            if options.iter().take(2).all(|id| id.is_empty()) || ended {
                 return None;
             }
             Some(Leftover {
@@ -94,6 +96,7 @@ mod tests {
         let panes = "herald\tfix login\tclaude\t\tid-1\t\t\t\t/code/shop\n\
                      harald\tadd cart\t2.1.0\tid-2\tid-2\t/trees/a b\t/trees/a b\t/code\t/code\n\
                      herald\tended\t-zsh\t\tid-3\t\t\t\t/code/shop\n\
+                     herald\tfrom here\tharald\t\tid-4\t\t\t\t/code/shop\n\
                      herald\tzsh\tvim\t\t\t\t\t\t\n";
         let found = parse(panes);
         assert_eq!(found.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["fix login", "add cart"]);
