@@ -68,7 +68,7 @@ Harald is a TUI session orchestrator that manages multiple concurrent Claude Cod
 | `src/config.rs` | TOML keybinding config loader (`harald.toml`) |
 | `src/tui/sidebar.rs` | Session list, grouped by project, with status-colored indicators |
 | `src/tui/theme.rs` | Colors, borders and key hints for the whole screen. Use these instead of picking colors |
-| `src/tui/logo.rs` | The king on the empty screen, as pixels. `docs/logo.png` is a copy for the README |
+| `src/tui/logo.rs` | Harald on the empty screen, who marches now and then. His pictures are in `harald.txt`, one letter per pixel. `docs/logo.png` is a copy for the README |
 | `src/tui/dialogs.rs` | Text fields, and the dialog to start a session in another project |
 | `src/host/server.rs` | Background process that owns one session's terminal (`harald __host <spec>`) |
 | `src/host/client.rs` | Harald's connection to a host: launch, reconnect, input, kill |

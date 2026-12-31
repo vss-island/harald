@@ -1,6 +1,6 @@
 # Harald
 
-<p align="center"><img src="docs/logo.png" width="352" alt="A stone king with a big teal beard on his throne, above the name Harald"></p>
+<p align="center"><img src="docs/logo.png" width="352" alt="Harald, a warrior king with a horn-shaped mustache and both hands on his sword, above his name"></p>
 
 A TUI session orchestrator for [Claude Code](https://docs.anthropic.com/en/docs/claude-code).
 

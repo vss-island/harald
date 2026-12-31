@@ -387,6 +387,8 @@ async fn run_loop(
     let mut last_output_draw: Option<std::time::Instant> = None;
     let mut output_pending = false;
     let mut draw_at = Some(last_draw);
+    // How long until the logo moves, while it is on screen.
+    let mut logo_tick = None;
     // Periodically drain buffer files as a fallback (every 2 seconds)
     let mut drain_interval = tokio::time::interval(std::time::Duration::from_secs(2));
 
@@ -396,6 +398,7 @@ async fn run_loop(
             // Render
             terminal.draw(|frame| {
                 app.set_terminal_size(frame.area());
+                logo_tick = app.update_logo(frame.area());
                 app.render(frame.area(), frame.buffer_mut());
                 if let Some(position) = app.cursor_position() {
                     frame.set_cursor_position(position);
@@ -422,7 +425,8 @@ async fn run_loop(
             break;
         }
 
-        let next_draw = draw_at.unwrap_or(last_draw + IDLE_TICK);
+        let tick = logo_tick.map_or(IDLE_TICK, |tick| IDLE_TICK.min(tick));
+        let next_draw = draw_at.unwrap_or(last_draw + tick);
         let mut redraw = true;
 
         // Wait for the next event from any source
