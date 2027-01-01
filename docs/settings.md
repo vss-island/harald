@@ -19,7 +19,10 @@ return_to_sidebar = "ctrl+b"
 
 An action has one key or a list of them, and they replace its default keys. A key that Harald doesn't know is ignored, and if none is left, the action keeps its default keys.
 
-Write modifiers in front, as in `ctrl+g`. There are `ctrl`, `shift` and `alt`. Keys with names are `enter`, `esc`, `tab`, `backspace`, `delete`, `space`, `up`, `down`, `left`, `right`, `home`, `end`, `pageup` and `pagedown`.
+> [!NOTE]
+> Write modifiers in front, as in `ctrl+g`. Valid modifiers are `ctrl`, `shift`, and `alt`. Named keys are `enter`, `esc`, `tab`, `backspace`, `delete`, `space`, `up`, `down`, `left`, `right`, `home`, `end`, `pageup`, and `pagedown`.
+
+<div class="filterable" data-label="Filter key sections and actions...">
 
 | Section | Actions |
 | --- | --- |
@@ -27,3 +30,5 @@ Write modifiers in front, as in `ctrl+g`. There are `ctrl`, `shift` and `alt`. K
 | `[keys.main_area]` | `return_to_sidebar`, `new_session`, `next_session`, `previous_session`, `reply`, `insert_comments`, `scroll_up`, `scroll_down` |
 | `[keys.dialog]` | `close`, `next_field`, `submit` |
 | `[keys.diff]` | `close`, `move_down`, `move_up`, `page_down`, `page_up`, `next_file`, `previous_file`, `first_line`, `last_line`, `switch_scope`, `refresh`, `comment`, `send_comments`, `publish` |
+
+</div>

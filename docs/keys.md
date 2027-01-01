@@ -4,6 +4,8 @@ The focus is on the sidebar when Harald starts. Many keys are the same as in a w
 
 ## Sidebar
 
+<div class="filterable" data-label="Filter sidebar keys...">
+
 | Key | Action |
 |-----|--------|
 | `Ctrl+t` / `n` / `Ctrl+\` | New session in the current project |
@@ -20,6 +22,8 @@ The focus is on the sidebar when Harald starts. Many keys are the same as in a w
 | `d` | Dismiss attention alert for selected session |
 | `Ctrl+w` / `x` / `Delete` | Kill selected session, with its worktree and branch if it has its own. Harald asks first: `y` kills it, any other key keeps it |
 | `Ctrl+q` / `q` / `Ctrl+c` | Quit Harald (sessions keep running) |
+
+</div>
 
 The sidebar groups sessions by project. The current project is that of the selected session. When Harald starts, it is the folder you started it in, or the last project you used if that folder is not in a git repository. `Ctrl+t` also uses a new worktree if the last session in that project did.
 
@@ -49,6 +53,8 @@ Click a session to open it, a project's name to start one there, `+ Other projec
 
 ## Main area
 
+<div class="filterable" data-label="Filter main area keys...">
+
 | Key | Action |
 |-----|--------|
 | `Ctrl+g` | Return to sidebar |
@@ -61,7 +67,10 @@ Click a session to open it, a project's name to start one there, `+ Other projec
 | `Ctrl+s` | Put your [comments](changes.md#comment-on-a-line) in the prompt, when there are any |
 | Any other key | Forwarded to the active Claude Code session. That includes `Ctrl+w`, which deletes a word there, so kill a session from the sidebar |
 
-Claude Code uses `Ctrl+t` too, to show or hide its task list. To give the key back to it, set `new_session = "ctrl+\\"` under `[keys.main_area]` in the [settings](settings.md#keys).
+</div>
+
+> [!TIP]
+> Claude Code uses `Ctrl+t` too, to show or hide its task list. To give the key back to it, set `new_session = "ctrl+\\"` under `[keys.main_area]` in the [settings](settings.md#keys).
 
 ### Set up the Option key on a Mac
 

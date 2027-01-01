@@ -61,6 +61,9 @@ The documentation is at <https://vss-island.github.io/harald/>, and in [`docs`](
 - [Settings](docs/settings.md)
 - [Files and troubleshooting](docs/troubleshooting.md)
 - [How it works](docs/how-it-works.md)
+- [PTY hosts & screen emulation](docs/architecture-pty.md)
+- [Attention queue & state machine](docs/architecture-attention.md)
+- [TUI loop, input & diff pipeline](docs/architecture-tui.md)
 
 [Kozuki](https://github.com/vss-island/kozuki) makes the website: `kozuki build` writes it to `target/docs`, and `kozuki check` only looks for broken links.
 

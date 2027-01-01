@@ -25,6 +25,9 @@ Among sessions of the same kind, the one that has waited longest comes first. Ha
 
 Harald takes you to each alert once. If you leave the session without answering, it still counts as needing attention, but Harald doesn't pull you back.
 
+> [!NOTE]
+> Curious about debounce windows, tier cooldowns, and how Claude Code hooks drive these statuses? Read [Attention queue & state machine](architecture-attention.md).
+
 ### Dismiss an alert
 
 Press `d` in the sidebar to dismiss an error or a finished turn. The session doesn't end, and Harald brings it up again at its next error, permission prompt or finished turn. Its label stays at `stopped` or `error` until you restart Harald, even if it goes on working.
@@ -50,6 +53,9 @@ Press `Alt+r` in a session to answer another one without leaving it. A box opens
 - Commands such as `/compact` work too. Write them out in full: as in Claude Code, a part of a name runs the first command that matches, so `/cle` runs `/clear`. A message can't start with `!` or end with `\`, which mean something else in Claude Code's prompt.
 - If the session's prompt already has text that you didn't send, Harald leaves it alone and says so.
 
+> [!TIP]
+> Under the hood, quick replies inspect the target screen to confirm an empty prompt before sending chunked bracketed pastes and `Enter`. See [Safe quick-reply state machine](architecture-tui.md#safe-quick-reply-state-machine-srcappreplyrs).
+
 ## Choose where a session runs
 
 `Ctrl+t` starts a session right away in the current project. `Ctrl+n` in the sidebar opens a form first:
@@ -72,4 +78,4 @@ Sessions in the same folder edit the same files. With **New worktree**, a sessio
 
 ## Quit and come back
 
-Sessions go on when Harald quits or crashes. Start `harald` again and it finds them, and catches up on what happened in the meantime. Restarting the computer ends all sessions, but their worktrees stay.
+Sessions go on when Harald quits or crashes. Start `harald` again and it finds them, and catches up on what happened in the meantime. Restarting the computer ends all sessions, but their worktrees stay. See [PTY hosts & screen emulation](architecture-pty.md) for how detached session hosts work.

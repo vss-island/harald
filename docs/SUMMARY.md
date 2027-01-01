@@ -14,6 +14,9 @@
 - [Settings](settings.md)
 - [Files and troubleshooting](troubleshooting.md)
 
-# Background
+# Architecture
 
 - [How it works](how-it-works.md)
+- [PTY hosts & screen emulation](architecture-pty.md)
+- [Attention queue & state machine](architecture-attention.md)
+- [TUI loop, input & diff pipeline](architecture-tui.md)
